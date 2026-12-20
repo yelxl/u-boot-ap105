@@ -60,7 +60,6 @@ static char status_resp[2304];
 static char backup_hdr[256];
 static char page_resp[4096];
 static char upload_filename[64];
-static unsigned long backup_flash_base = CFG_FLASH_BASE;
 static int webfailsafe_uploaded_pending = 0;
 static int webfailsafe_upgrade_on_ack = 0;
 ulong bb1002_reboot_at = 0;
@@ -154,17 +153,18 @@ void httpd_init(void){
 	webfailsafe_uploaded_pending = 0;
 	webfailsafe_upgrade_on_ack = 0;
 	bb1002_reboot_at = 0;
+	bb1002_backup_stream_active = 0;
 	uip_listen(HTONS(80));
 }
 
 // reset app state
 static void httpd_state_reset(void){
-	bb1002_backup_stream_active = 0;
 	hs->state = STATE_NONE;
 	hs->count = 0;
 	hs->dataptr = 0;
 	hs->upload = 0;
 	hs->upload_total = 0;
+	hs->flash_base = 0;
 
 	data_start_found = 0;
 	post_packet_counter = 0;
@@ -447,7 +447,7 @@ void httpd_appcall(void){
 						}
 						if (bname) {
 							int len = httpd_build_backup_header(bname, bsize);
-							backup_flash_base = bbase;
+							hs->flash_base = bbase;
 							bb1002_backup_stream_active = 1;
 							hs->state = STATE_BACKUP_HDR;
 							hs->dataptr = (u8_t *)backup_hdr;
@@ -638,7 +638,7 @@ void httpd_appcall(void){
 				if(hs->state == STATE_BACKUP_HDR){
 					if(hs->upload <= uip_mss()){
 						hs->state = STATE_BACKUP_DATA;
-						hs->dataptr = (u8_t *)backup_flash_base;
+						hs->dataptr = (u8_t *)hs->flash_base;
 						hs->upload = hs->upload_total;
 					} else {
 						hs->dataptr += uip_conn->len;
