@@ -236,7 +236,7 @@ static __inline__ int abortboot(int bootdelay)
 #ifdef CONFIG_MENUPROMPT
 	printf(CONFIG_MENUPROMPT, bootdelay);
 #else
-	printf("Hit any key to stop autoboot: %2d ", bootdelay);
+	printf("Hit Ctrl+C to stop autoboot: %2d ", bootdelay);
 #endif
 
 #if defined CONFIG_ZERO_BOOTDELAY_CHECK
@@ -245,10 +245,12 @@ static __inline__ int abortboot(int bootdelay)
 	 * Don't check if bootdelay < 0
 	 */
 	if (bootdelay >= 0) {
-		if (tstc()) {	/* we got a key press	*/
-			(void) getc();  /* consume input	*/
-			puts ("\b\b\b 0");
-			abort = 1; 	/* don't auto boot	*/
+		while (tstc()) {
+			if ((getc() & 0xff) == 0x03) {
+				puts ("\b\b\b 0");
+				abort = 1; 	/* deliberate Ctrl+C only */
+				break;
+			}
 		}
 	}
 #endif
@@ -275,13 +277,18 @@ static __inline__ int abortboot(int bootdelay)
 				break;
 			}
 #endif
-			if (tstc()) {	/* we got a key press	*/
+			if (tstc()) {
+				int key = getc() & 0xff;
+
+				/* UART noise / CR / adapter glitches must not
+				 * cancel autoboot. Only a deliberate Ctrl+C
+				 * drops to the U-Boot prompt. */
+				if (key != 0x03)
+					continue;
 				abort  = 1;	/* don't auto boot	*/
 				bootdelay = 0;	/* no more delay	*/
 # ifdef CONFIG_MENUKEY
-				menukey = getc();
-# else
-				(void) getc();  /* consume input	*/
+				menukey = key;
 # endif
 				break;
 			}

@@ -112,6 +112,7 @@ void serial_init(void)
 {
     u32 div;
     u32 ahb_freq = 100000000;
+    u32 i;
 
     ar7100_sys_frequency  (0, 0, &ahb_freq);  
     div  = ahb_freq/(16 * CONFIG_BAUDRATE);  
@@ -139,6 +140,13 @@ void serial_init(void)
     UART16550_WRITE(OFS_DATA_FORMAT, 0x3);
 
     UART16550_WRITE(OFS_INTR_ENABLE, 0);
+
+    /* Enable and clear 16550 FIFOs, then drain stale RX bytes. */
+    UART16550_WRITE(OFS_INTR_ID, 0x07);
+    for (i = 0; i < 1000; i++)
+        (void)UART16550_READ(OFS_LINE_STATUS);
+    for (i = 0; i < 32 && (UART16550_READ(OFS_LINE_STATUS) & 0x01); i++)
+        (void)UART16550_READ(OFS_RCV_BUFFER);
 
     //WRITE(0xb8020008, 0x7);
     //WRITE(0xb8020010, 0x3);
