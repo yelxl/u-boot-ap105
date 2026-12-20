@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>Breed Web 恢复控制台</title>
 <link rel="stylesheet" href="/style.css" type="text/css" />
+<style type="text/css">#fw_type li { width: 33.33%; }</style>
 </head>
 <body>
 <div id="container">
@@ -13,76 +14,110 @@
 <li class="current_nav">固件更新</li>
 <li><a href="/backup.html">固件备份</a></li>
 <li><a href="/reboot.html">重启</a></li>
+<li><a href="/env.html">环境变量</a></li>
+<li><a href="/reset.html">恢复出厂</a></li>
+<li><a href="/diag.html">系统诊断</a></li>
 <li><a href="/about.html">关于</a></li>
 </ul></div>
 <div id="page">
-<form action="/upload.html" method="post" enctype="multipart/form-data" onsubmit="return file_check()">
-	<div id="fw_type">
-		<ul>
-			<li><a id="fw_type_generic" class="fw_type_clicked" onclick="switch_type(0)">常规固件</a></li>
-			<li><a id="fw_type_boot" class="fw_type_unclicked" onclick="switch_type(1)">Bootloader</a></li>
-		</ul>
+<div id="fw_type">
+	<ul>
+		<li><a id="tab_generic" class="fw_type_clicked" onclick="switch_type(0)">常规固件</a></li>
+		<li><a id="tab_uboot" class="fw_type_unclicked" onclick="switch_type(1)">Bootloader</a></li>
+		<li><a id="tab_full" class="fw_type_unclicked" onclick="switch_type(2)">编程器固件</a></li>
+	</ul>
 	<div class="clearfloat"> </div>
-	</div>
-	<div id="fw_files">
-		<table class="system_info">
-			<tr>
-				<td class="th"><label for="fw_file" id="fw_label">固件</label></td>
-				<td><input type="file" name="firmware" id="fw_file" class="fw_upload" onchange="hit_checkbox()" /></td>
-			</tr>
-			<tr class="g">
-				<td class="th"><label>闪存布局</label></td>
-				<td><select id="flash_layout"><option value="AUTO">自动识别</option><option value="PB42">OpenWrt PB42/PB44 combined</option></select></td>
-			</tr>
-			<tr class="ed">
-				<td class="th">说明</td>
-				<td id="fw_note">支持 OpenWrt PB42 combined sysupgrade.bin、裸 LZMA 内核或 uImage</td>
-			</tr>
-		</table>
-	</div>
+</div>
+<div id="fw_files">
+<form id="upform" action="/upload.html?mode=firmware" method="post" enctype="multipart/form-data" onsubmit="return prep_form()">
+	<table class="system_info">
+		<tr>
+			<td class="th"><label for="fw_file" id="fw_label">固件</label></td>
+			<td><input type="file" name="firmware" id="fw_file" class="fw_upload" onchange="check_file_sel()" /></td>
+		</tr>
+		<tr class="g">
+			<td class="th"><label for="mode_sel" id="mode_label">写入方式</label></td>
+			<td><select id="mode_sel" onchange="update_note()"></select></td>
+		</tr>
+		<tr class="ed">
+			<td class="th">说明</td>
+			<td id="fw_note">加载中...</td>
+		</tr>
+	</table>
 	<div id="fw_options">
 		<div id="fw_autoreboot">
 			<input type="checkbox" id="autoreboot" checked="checked" />
-			<label for="autoreboot">自动重启</label>
+			<label for="autoreboot">自动重启（取消勾选则写入完成后返回恢复控制台）</label>
 		</div>
 	</div>
 	<div class="operate">
 		<button type="submit">上传</button>
 	</div>
 </form>
+</div>
 <script type="text/javascript">
 var cur_type = 0;
+var notes = {
+	auto: "自动识别 OpenWrt PB42/PB4X combined (CI+MD5)、裸 LZMA 内核、uImage、uImage/LZMA+rootfs 及 PB42 拆分镜像。",
+	rawfw: "原样写入固件区 0x040000 起，最多 16,384,000 字节，不校验格式；仅用于 AR7161 同 SoC 且布局匹配的固件。",
+	uboot: "写入 0x000000-0x03FFFF（最大 262,144 字节）；会先保留同扇区末尾数据，请先备份完整 Flash。",
+	fullflash: "写入 0x040000-0xFDFFFF；保留当前 Bootloader、FIS 和环境变量。",
+	fullflash_boot: "写入 0x040000-0xFFFFFF；仅保留当前 Bootloader，覆盖 FIS 和环境变量。",
+	fullflash_fis: "写入 0x000000-0xFDFFFF；保留 FIS 和环境变量，覆盖 Bootloader。",
+	fullflash_all: "覆盖整片 16MB（含 Bootloader/FIS/环境变量）；必须为 16,777,216 字节的编程器固件。"
+};
+function set_options(list, def) {
+	var sel = document.getElementById("mode_sel");
+	while (sel.options.length) sel.remove(0);
+	for (var i = 0; i < list.length; i++) {
+		var o = document.createElement("option");
+		o.value = list[i][0]; o.text = list[i][1];
+		sel.add(o, null);
+	}
+	sel.value = def;
+}
+function update_note() {
+	var m = document.getElementById("mode_sel").value;
+	document.getElementById("fw_note").innerHTML = notes[m] || "";
+}
 function switch_type(t) {
 	cur_type = t;
-	var g = document.getElementById("fw_type_generic");
-	var b = document.getElementById("fw_type_boot");
-	var f = document.getElementById("fw_file");
-	var l = document.getElementById("fw_label");
-	var n = document.getElementById("fw_note");
-	f.value = "";
+	var g = document.getElementById("tab_generic");
+	var b = document.getElementById("tab_uboot");
+	var f = document.getElementById("tab_full");
+	var lab = document.getElementById("fw_label");
+	var file = document.getElementById("fw_file");
+	file.value = "";
+	g.className = (t == 0) ? "fw_type_clicked" : "fw_type_unclicked";
+	b.className = (t == 1) ? "fw_type_clicked" : "fw_type_unclicked";
+	f.className = (t == 2) ? "fw_type_clicked" : "fw_type_unclicked";
 	if (t == 0) {
-		g.className = "fw_type_clicked";
-		b.className = "fw_type_unclicked";
-		f.name = "firmware";
-		l.innerHTML = "固件";
-		n.innerHTML = "支持 OpenWrt PB42 combined sysupgrade.bin、裸 LZMA 内核或 uImage";
+		lab.innerHTML = "固件";
+		set_options([["auto","自动识别 PB42 combined / uImage / LZMA / 拆分镜像"],["rawfw","原样写入固件区（其他同 SoC 固件）"]], "auto");
+	} else if (t == 1) {
+		lab.innerHTML = "Bootloader";
+		set_options([["uboot","U-Boot 镜像 (<= 256KB)"]], "uboot");
 	} else {
-		b.className = "fw_type_clicked";
-		g.className = "fw_type_unclicked";
-		f.name = "uboot";
-		l.innerHTML = "Bootloader";
-		n.innerHTML = "支持最大 256KB 的 U-Boot 镜像，请先备份完整 Flash";
+		lab.innerHTML = "编程器固件";
+		set_options([["fullflash","保留 Bootloader + FIS/环境变量"],["fullflash_boot","仅保留 Bootloader"],["fullflash_fis","保留 FIS/环境变量"],["fullflash_all","整片覆盖（含 Bootloader）"]], "fullflash");
 	}
+	update_note();
 }
-function hit_checkbox() {}
-function file_check() {
-	var f = document.getElementById("fw_file");
-	if (!f.value) {
+function check_file_sel() {}
+function prep_form() {
+	var file = document.getElementById("fw_file");
+	if (!file.value) {
 		alert("请选择至少一个文件");
 		return false;
 	}
+	var mode = document.getElementById("mode_sel").value;
+	if (cur_type == 1) mode = "uboot";
+	if (cur_type == 2) mode = document.getElementById("mode_sel").value;
+	var rb = document.getElementById("autoreboot").checked ? "1" : "0";
+	document.getElementById("upform").action = "/upload.html?mode=" + mode + "&reboot=" + rb;
 	return true;
 }
+switch_type(0);
 </script>
 </div>
 <div class="clearfloat"> </div>

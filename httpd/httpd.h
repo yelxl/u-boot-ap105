@@ -63,6 +63,9 @@ struct httpd_state {
 	unsigned int upload;
 	unsigned int upload_total;
 	unsigned long flash_base;
+	u8_t post_action;
+	u8_t upload_mode;
+	u8_t autoreboot;
 };
 
 /* UIP_APPSTATE_SIZE: The size of the application-specific state

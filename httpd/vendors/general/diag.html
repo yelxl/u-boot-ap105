@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Breed Web 恢复控制台</title>
+<link rel="stylesheet" href="/style.css" type="text/css" />
+</head>
+<body>
+<div id="container">
+<div id="breed_console">Breed Web 恢复控制台</div>
+<div id="nav"><ul id="navbar">
+<li><a href="/">系统信息</a></li>
+<li><a href="/upgrade.html">固件更新</a></li>
+<li><a href="/backup.html">固件备份</a></li>
+<li><a href="/reboot.html">重启</a></li>
+<li><a href="/env.html">环境变量</a></li>
+<li><a href="/reset.html">恢复出厂</a></li>
+<li class="current_nav">系统诊断</li>
+<li><a href="/about.html">关于</a></li>
+</ul></div>
+<div id="page">
+<div id="freq_notice">
+	实时显示 U-Boot 启动/固件/GPIO/PCF8575/PHY/PCI 诊断信息（来自 /status.txt）。<br />
+	串口命令：hwdiag、phystat、phydump、gpioinfo、gpiomon、pciscan、bootopenwrt、webhttpd。
+</div>
+<div class="operate">
+	<button type="button" onclick="loadDiag()">刷新诊断</button>
+	<button type="button" onclick="window.open('/status.txt')">打开纯文本</button>
+</div>
+<pre id="diag_box" style="white-space:pre-wrap;word-break:break-all;background:#fff;border:1px solid #66ffcc;padding:10px;min-height:220px;color:#000;">正在加载...</pre>
+<script type="text/javascript">
+function loadDiag() {
+	var box = document.getElementById("diag_box");
+	box.innerHTML = "正在加载...";
+	try {
+		var x = new XMLHttpRequest();
+		x.open("GET", "/status.txt?t=" + new Date().getTime(), true);
+		x.onreadystatechange = function() {
+			if (x.readyState == 4) {
+				if (x.status == 200) box.textContent = x.responseText;
+				else box.textContent = "读取失败，请直接打开 /status.txt";
+			}
+		};
+		x.send(null);
+	} catch (e) { box.textContent = "浏览器不支持 XMLHttpRequest"; }
+}
+loadDiag();
+</script>
+</div>
+<div class="clearfloat"> </div>
+</div>
+</body>
+</html>

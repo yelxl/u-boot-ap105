@@ -275,6 +275,10 @@ static int bb1002_kernel_header_valid(const unsigned char *p)
 {
     unsigned int props = p[0];
     unsigned int dict;
+
+    /* uImage header is also accepted by bootm and web update. */
+    if (p[0] == 0x27 && p[1] == 0x05 && p[2] == 0x19 && p[3] == 0x56)
+        return 1;
     unsigned long long size = 0;
     int i;
 
@@ -320,7 +324,7 @@ static int do_bootopenwrt(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
            BB1002_ROOTFS_OFFSET + BB1002_ROOTFS_SIZE - 1);
 
     if (!bb1002_kernel_header_valid((const unsigned char *)BB1002_KERNEL_ADDR)) {
-        printf_err("No valid raw LZMA kernel at 0x%08lX\n",
+        printf_err("No valid raw LZMA/uImage kernel at 0x%08lX\n",
                    (ulong)BB1002_KERNEL_ADDR);
         return 1;
     }
@@ -438,6 +442,33 @@ static void bb1002_pci_report(void)
     }
 }
 
+int bb1002_get_phy_status_text(char *buf, int max)
+{
+    unsigned short bmsr = 0, aux = 0, id1 = 0, id2 = 0;
+    const char *speed = "?";
+    int sp;
+
+    if (miiphy_read("eth0", CFG_PHY_ADDR, 1, &bmsr) ||
+        miiphy_read("eth0", CFG_PHY_ADDR, 28, &aux)) {
+        return sprintf(buf, "PHY0: MDIO read failed (eth0 not ready)\n");
+    }
+    miiphy_read("eth0", CFG_PHY_ADDR, 2, &id1);
+    miiphy_read("eth0", CFG_PHY_ADDR, 3, &id2);
+    sp = (aux >> 3) & 3;
+    if (sp == 0)
+        speed = "10M";
+    else if (sp == 1)
+        speed = "100M";
+    else if (sp == 2)
+        speed = "1000M";
+    return sprintf(buf, "PHY0@%d: ID=%04X%04X link=%s speed=%s duplex=%s "
+                        "BMSR=%04X AUX=%04X\n",
+                   CFG_PHY_ADDR, id1, id2,
+                   (bmsr & (1 << 2)) ? "UP" : "DOWN",
+                   speed, (aux & (1 << 5)) ? "full" : "half",
+                   bmsr, aux);
+}
+
 int bb1002_get_status_text(char *buf, int max)
 {
     int n = 0;
@@ -489,6 +520,12 @@ int bb1002_get_status_text(char *buf, int max)
                      (b1 & BB1002_PCF_MODE_MASK) ? "up" : "DOWN");
     else
         n += sprintf(buf + n, "PCF8575: not responding\n");
+
+    if (n + 160 < max) {
+        char phy[160];
+        bb1002_get_phy_status_text(phy, sizeof(phy));
+        n += sprintf(buf + n, "%s", phy);
+    }
 
     n += sprintf(buf + n, "PCI:\n");
     for (devnum = 0; devnum < (32 - AR7100_PCI_IDSEL_ADLINE_START); devnum++) {
@@ -728,7 +765,21 @@ static int do_hwdiag(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
     else
         printf("PCF8575@0x20: not responding\n");
 
+    {
+        char phy[160];
+        bb1002_get_phy_status_text(phy, sizeof(phy));
+        printf("%s", phy);
+    }
+
     bb1002_pci_report();
+    return 0;
+}
+
+static int do_phystat(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
+{
+    char phy[160];
+    bb1002_get_phy_status_text(phy, sizeof(phy));
+    printf("%s", phy);
     return 0;
 }
 
@@ -761,6 +812,12 @@ U_BOOT_CMD(
     phydump, 1, 1, do_phydump,
     "phydump - dump VSC8601 PHY registers 0..31\n",
     "\n    Read all standard PHY registers through MDIO\n"
+);
+
+U_BOOT_CMD(
+    phystat, 1, 1, do_phystat,
+    "phystat - show VSC8601 link/speed/duplex status\n",
+    "\n    Decode VSC8601 BMSR (reg1) and AUX status (reg28)\n"
 );
 
 U_BOOT_CMD(

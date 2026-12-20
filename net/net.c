@@ -103,6 +103,8 @@ DECLARE_GLOBAL_DATA_PTR;
 #if defined(CONFIG_CMD_HTTPD)
 extern int bb1002_backup_stream_active;
 extern ulong bb1002_reboot_at;
+extern ulong bb1002_upgrade_at;
+extern int bb1002_autoreboot;
 unsigned char *webfailsafe_data_pointer = NULL;
 int	webfailsafe_is_running = 0;
 int	webfailsafe_ready_for_upgrade = 0;
@@ -1946,6 +1948,7 @@ int NetLoopHttpd(void)
 	int cnt_up = 1;
 	int cnt = 0;
 	ulong last_http_timer;
+	int upgrade_ok = 0;
 	uchar default_mac[6] = { 0x02, 0xbb, 0x10, 0x02, 0x00, 0x01 };
 
 #if defined(CONFIG_NET_MULTI)
@@ -2119,6 +2122,13 @@ restart:
 			do_reset(NULL, 0, 0, NULL);
 		}
 
+		/* Delay upgrade briefly so the progress page CSS can be served. */
+		if (bb1002_upgrade_at &&
+		    ((long)(get_timer(0) - bb1002_upgrade_at) >= 0)) {
+			bb1002_upgrade_at = 0;
+			webfailsafe_ready_for_upgrade = 1;
+		}
+
 		/* If CTRL+C was pressed -> return. */
 		if (ctrlc()) {
 			eth_halt();
@@ -2147,8 +2157,11 @@ restart:
 			do_http_progress(WEBFAILSAFE_PROGRESS_UPGRADE_READY);
 			milisecdelay(500);
 
-			/* Reset the board. */
-			do_reset(NULL, 0, 0, NULL);
+			if (bb1002_autoreboot) {
+				/* Reset the board. */
+				do_reset(NULL, 0, 0, NULL);
+			}
+			upgrade_ok = 1;
 		}
 		break;
 	}
@@ -2159,6 +2172,14 @@ restart:
 	webfailsafe_upgrade_type = WEBFAILSAFE_UPGRADE_TYPE_FIRMWARE;
 
 	NetBootFileXferSize = 0;
+
+	if (upgrade_ok) {
+		printf("Upgrade completed; auto reboot disabled, restarting web server...\n");
+		bb1002_autoreboot = 1;
+		upgrade_ok = 0;
+		all_led_off();
+		goto restart;
+	}
 
 	do_http_progress(WEBFAILSAFE_PROGRESS_UPGRADE_FAILED);
 

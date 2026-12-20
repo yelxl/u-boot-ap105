@@ -95,6 +95,80 @@ static int is_valid_uimage(const unsigned char *p, unsigned long size)
 	       p[2] == 0x19 && p[3] == 0x56;
 }
 
+static unsigned long read_be32(const unsigned char *p)
+{
+	return ((unsigned long)p[0] << 24) |
+	       ((unsigned long)p[1] << 16) |
+	       ((unsigned long)p[2] << 8) |
+	       (unsigned long)p[3];
+}
+
+static int is_rootfs_magic(const unsigned char *p)
+{
+	return (p[0] == 'h' && p[1] == 's' && p[2] == 'q' && p[3] == 's') ||
+	       (p[0] == 0x85 && p[1] == 0x19);
+}
+
+/* Find an appended rootfs (SquashFS/JFFS2) after a uImage kernel. */
+static int parse_uimage_rootfs(const unsigned char *p, unsigned long size,
+			       unsigned long *prefix_len,
+			       unsigned long *root_len)
+{
+	unsigned long ih_size, end, scan, limit;
+
+	if (!is_valid_uimage(p, size))
+		return 0;
+	ih_size = read_be32(p + 12);
+	end = 64 + ih_size;
+	if (ih_size == 0 || end > size)
+		return 0;
+	scan = end;
+	limit = BB1002_ROOTFS_BASE - BB1002_FIRMWARE_BASE;
+	if (limit > size - 4)
+		limit = size - 4;
+	for (; scan <= limit; scan++) {
+		if (is_rootfs_magic(p + scan)) {
+			unsigned long rlen = size - scan;
+			if (scan <= (BB1002_ROOTFS_BASE - BB1002_FIRMWARE_BASE) &&
+			    rlen > 0 &&
+			    rlen <= (BB1002_FIRMWARE_END - BB1002_ROOTFS_BASE)) {
+				*prefix_len = scan;
+				*root_len = rlen;
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+
+/*
+ * Raw split image without a CI header: a raw LZMA kernel at the start of
+ * the image, padded to a 64 KB boundary up to the PB42 kernel partition
+ * size (0x110000), followed by a SquashFS/JFFS2 rootfs.
+ */
+static int parse_raw_split_image(const unsigned char *p, unsigned long size,
+				 unsigned long *kern_len,
+				 unsigned long *root_len)
+{
+	unsigned long off, max_off, rlen;
+
+	if (!is_valid_raw_lzma(p, size) || size < 0x11000)
+		return 0;
+	max_off = BB1002_ROOTFS_BASE - BB1002_FIRMWARE_BASE;
+	for (off = 0x10000; off <= max_off && off + 4 <= size; off++) {
+		if (!is_rootfs_magic(p + off))
+			continue;
+		rlen = size - off;
+		if (rlen >= 4096 &&
+		    rlen <= (BB1002_FIRMWARE_END - BB1002_ROOTFS_BASE)) {
+			*kern_len = off;
+			*root_len = rlen;
+			return 1;
+		}
+	}
+	return 0;
+}
+
 static int parse_combined_image(const unsigned char *p, unsigned long size,
 				unsigned long *kern_len,
 				unsigned long *root_len)
@@ -112,9 +186,7 @@ static int parse_combined_image(const unsigned char *p, unsigned long size,
 
 	klen = parse_hex_ascii8(p + 2);
 	rlen = parse_hex_ascii8(p + 10);
-	if (klen == 0 || rlen == 0 ||
-	    (klen & (BB1002_COMBINED_HDR_SIZE - 1)) ||
-	    (rlen & (BB1002_COMBINED_HDR_SIZE - 1))) {
+	if (klen == 0 || rlen < 4) {
 		printf_err("invalid combined image sizes: kernel=0x%lX rootfs=0x%lX\n",
 			   klen, rlen);
 		return 0;
@@ -177,15 +249,51 @@ int httpd_validate_firmware(const ulong size, const int upgrade_type)
 		}
 		return 1;
 	}
+	if (upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_RAWFW) {
+		if (size == 0 ||
+		    size > (BB1002_FIRMWARE_END - BB1002_FIRMWARE_BASE)) {
+			printf_err("raw firmware size 0x%lX exceeds firmware area!\n",
+				   size);
+			return 0;
+		}
+		return 1;
+	}
+	if (upgrade_type >= WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH &&
+	    upgrade_type <= WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_ALL) {
+		if (size != CFG_FLASH_SIZE) {
+			printf_err("programmer image must be exactly 16MB (0x%X), got 0x%lX\n",
+				   CFG_FLASH_SIZE, size);
+			return 0;
+		}
+		return 1;
+	}
 	if (upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_FIRMWARE) {
 		if (size >= BB1002_COMBINED_HDR_SIZE &&
 		    image[0] == 'C' && image[1] == 'I') {
 			return parse_combined_image(image, size, &klen, &rlen);
 		}
-		if (is_valid_raw_lzma(image, size) ||
-		    is_valid_uimage(image, size)) {
-			if (size > (BB1002_FIRMWARE_END - WEBFAILSAFE_UPLOAD_KERNEL_ADDRESS)) {
-				printf_err("firmware image too big!\n");
+		if (parse_raw_split_image(image, size, &klen, &rlen))
+			return 1;
+		if (is_valid_raw_lzma(image, size)) {
+			if (size > BB1002_KERNEL_SIZE) {
+				printf_err("kernel image 0x%lX exceeds kernel partition 0x%X!\n",
+					   size, BB1002_KERNEL_SIZE);
+				return 0;
+			}
+			return 1;
+		}
+		if (is_valid_uimage(image, size)) {
+			unsigned long ih_size = read_be32(image + 12);
+			unsigned long plen = 0, rlen = 0;
+			if (ih_size == 0 || 64 + ih_size > size) {
+				printf_err("invalid uImage size!\n");
+				return 0;
+			}
+			if (parse_uimage_rootfs(image, size, &plen, &rlen))
+				return 1;
+			if (size > BB1002_KERNEL_SIZE) {
+				printf_err("uImage 0x%lX exceeds kernel partition 0x%X!\n",
+					   size, BB1002_KERNEL_SIZE);
 				return 0;
 			}
 			return 1;
@@ -280,10 +388,31 @@ int do_http_upgrade(const ulong size, const int upgrade_type){
 				BB1002_ROOTFS_BASE, rlen,
 				CONFIG_LOADADDR + BB1002_COMBINED_HDR_SIZE + klen,
 				BB1002_ROOTFS_BASE, rlen);
+		} else if (parse_raw_split_image(image, size, &klen, &rlen)) {
+			printf("Detected raw split firmware image: kernel 0x%lX, rootfs 0x%lX\n",
+			       klen, rlen);
+			sprintf(buf,
+				"erase 0x%lX +0x%lX; cp.b 0x%lX 0x%lX 0x%lX; "
+				"erase 0x%lX +0x%lX; cp.b 0x%lX 0x%lX 0x%lX",
+				BB1002_FIRMWARE_BASE, klen,
+				CONFIG_LOADADDR, BB1002_FIRMWARE_BASE, klen,
+				BB1002_ROOTFS_BASE, rlen,
+				CONFIG_LOADADDR + klen, BB1002_ROOTFS_BASE, rlen);
+		} else if (parse_uimage_rootfs(image, size, &klen, &rlen)) {
+			printf("Detected uImage + rootfs image: kernel 0x%lX, rootfs 0x%lX\n",
+			       klen, rlen);
+			sprintf(buf,
+				"erase 0x%lX +0x%lX; cp.b 0x%lX 0x%lX 0x%lX; "
+				"erase 0x%lX +0x%lX; cp.b 0x%lX 0x%lX 0x%lX",
+				BB1002_FIRMWARE_BASE, klen,
+				CONFIG_LOADADDR, BB1002_FIRMWARE_BASE, klen,
+				BB1002_ROOTFS_BASE, rlen,
+				CONFIG_LOADADDR + klen, BB1002_ROOTFS_BASE, rlen);
 		} else if (is_valid_raw_lzma(image, size) ||
 			   is_valid_uimage(image, size)) {
-			if (size > (BB1002_FIRMWARE_END - WEBFAILSAFE_UPLOAD_KERNEL_ADDRESS)) {
-				printf_err("firmware image too big!\n");
+			if (size > BB1002_KERNEL_SIZE) {
+				printf_err("kernel image 0x%lX exceeds kernel partition 0x%X!\n",
+					   size, BB1002_KERNEL_SIZE);
 				return(-1);
 			}
 			printf("Detected raw %s firmware image (%lu bytes)\n",
@@ -302,6 +431,31 @@ int do_http_upgrade(const ulong size, const int upgrade_type){
 			       "a raw LZMA kernel, or an uImage.\n");
 			return(-1);
 		}
+
+	} else if(upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_RAWFW){
+		unsigned long fwsz = BB1002_FIRMWARE_END - BB1002_FIRMWARE_BASE;
+		printf("\n\n****************************\n*  RAW FIRMWARE UPGRADING  *\n* DO NOT POWER OFF DEVICE! *\n****************************\n\n");
+		sprintf(buf,
+				"erase 0x%lX +0x%lX; cp.b 0x%lX 0x%lX 0x%lX",
+				BB1002_FIRMWARE_BASE, fwsz,
+				CONFIG_LOADADDR, BB1002_FIRMWARE_BASE, size);
+
+	} else if(upgrade_type >= WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH &&
+		  upgrade_type <= WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_ALL){
+		unsigned long start = 0, end = CFG_FLASH_SIZE;
+		if (upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH) {
+			start = 0x40000; end = 0xFE0000;
+		} else if (upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_BOOT) {
+			start = 0x40000; end = CFG_FLASH_SIZE;
+		} else if (upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_FIS) {
+			start = 0; end = 0xFE0000;
+		}
+		printf("\n\n****************************\n* PROGRAMMER IMAGE UPGRADE *\n* DO NOT POWER OFF DEVICE! *\n****************************\n\n");
+		sprintf(buf,
+				"erase 0x%lX +0x%lX; cp.b 0x%lX 0x%lX 0x%lX",
+				CFG_FLASH_BASE + start, end - start,
+				CONFIG_LOADADDR + start,
+				CFG_FLASH_BASE + start, end - start);
 
 	} else if(upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_ART){
 

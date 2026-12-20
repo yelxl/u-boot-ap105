@@ -294,6 +294,16 @@ int do_bootm (cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
 #endif
 	memmove (&header, (char *)addr, sizeof(image_header_t));
 
+#ifdef CFG_BOARD_BB1002
+	if (addr == BB1002_KERNEL_ADDR && ntohl(hdr->ih_magic) == IH_MAGIC &&
+	    !bb1002_rootfs_header_valid((const uchar *)BB1002_ROOTFS_ADDR)) {
+		printf("rootfs at 0x%08lx is missing or invalid!\n",
+		       (ulong)BB1002_ROOTFS_ADDR);
+		printf("Starting web recovery is recommended (http://192.168.1.1/).\n");
+		return 1;
+	}
+#endif
+
 	if (ntohl(hdr->ih_magic) != IH_MAGIC) {
 #if defined(CONFIG_BB1002_KERNEL_LOADADDR)
 		{
