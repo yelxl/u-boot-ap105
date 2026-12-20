@@ -5,14 +5,15 @@ Send a BB1002 firmware image to U-Boot's 'sflash' command over serial YMODEM.
 Examples:
   ./tools/bb1002_sflash.py /dev/ttyS0 openwrt-pb42-sysupgrade.bin firmware
   ./tools/bb1002_sflash.py /dev/ttyS0 uboot.bin uboot --noreboot
+  ./tools/bb1002_sflash.py /dev/ttyS0 firmware.bin firmware --baud 460800
   ./tools/bb1002_sflash.py /dev/ttyS0 custom.bin rawfw
 
-Requires pyserial. The target must be at the U-Boot prompt (or in web recovery,
-in which case this script sends Ctrl+C first). YMODEM-CRC transfer is checked
-by U-Boot's loady; sflash then runs the same validation as the web UI before
-touching flash.
+Requires pyserial. The target may be at the U-Boot prompt or in web recovery
+(the script sends Ctrl+C first). YMODEM-CRC is checked by loady, then the
+target checks MD5, validates the image and verifies flash CRC after writing.
 """
 import argparse
+import hashlib
 import os
 import sys
 import time
@@ -29,6 +30,7 @@ ACK = 0x06
 NAK = 0x15
 CAN = 0x18
 CRC_C = 0x43
+BASE_BAUD = 115200
 
 
 def crc16(data):
@@ -66,8 +68,7 @@ class YModemSender:
     def wait_initial_c(self, timeout=12):
         end = time.time() + timeout
         while time.time() < end:
-            v = self.read_byte(0.2)
-            if v == CRC_C:
+            if self.read_byte(0.2) == CRC_C:
                 return True
         return False
 
@@ -89,6 +90,17 @@ class YModemSender:
                 return False
         return False
 
+    def wait_for_text(self, needle, timeout=10.0):
+        buf = bytearray()
+        end = time.time() + timeout
+        while time.time() < end:
+            b = self.read_byte(0.2)
+            if b is not None:
+                buf.append(b)
+                if needle in buf:
+                    return True
+        return False
+
     def send_packet(self, pkt, label, retries=10):
         for attempt in range(1, retries + 1):
             self.send_raw(pkt)
@@ -99,8 +111,9 @@ class YModemSender:
                 print("Remote cancelled during %s" % label, file=sys.stderr)
                 return False
             if self.verbose:
-                print("Retry %s (%d): control=0x%02x" %
-                      (label, attempt, v if v is not None else 0), file=sys.stderr)
+                print("Retry %s (%d): control=%s" %
+                      (label, attempt, "timeout" if v is None else hex(v)),
+                      file=sys.stderr)
         return False
 
     def send_file(self, path):
@@ -143,39 +156,61 @@ def main():
     ap.add_argument("port")
     ap.add_argument("image")
     ap.add_argument("mode", nargs="?", default="firmware",
-                    help="firmware|auto|uboot|rawfw|fullflash|"
-                         "fullflash_boot|fullflash_fis|fullflash_all")
-    ap.add_argument("--baud", type=int, default=115200)
+                    help="firmware|auto|uboot|rawfw|fullflash|fullflash_boot")
+    ap.add_argument("--baud", type=int, default=0,
+                    help="optional higher YMODEM baudrate, e.g. 460800")
+    ap.add_argument("--base-baud", type=int, default=BASE_BAUD)
     ap.add_argument("--noreboot", action="store_true")
     ap.add_argument("--no-ctrl-c", action="store_true",
                     help="target is already at ar7100> prompt")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
 
-    ser = serial.Serial(args.port, args.baud, timeout=0.1)
+    data = open(args.image, "rb").read()
+    md5hex = hashlib.md5(data).hexdigest()
+    switch_baud = args.baud if (args.baud and args.baud != args.base_baud) else 0
+    ser = serial.Serial(args.port, args.base_baud, timeout=0.1)
     try:
         if not args.no_ctrl_c:
             ser.write(b"\x03")
             time.sleep(0.3)
             ser.write(b"\r")
-        cmd = "sflash %s%s" % (args.mode, " noreboot" if args.noreboot else "")
+        cmd = "sflash %s" % args.mode
+        if switch_baud:
+            cmd += " %d" % switch_baud
+        cmd += " md5=%s" % md5hex
+        if args.noreboot:
+            cmd += " noreboot"
         print("U-Boot command: %s" % cmd, file=sys.stderr)
         ser.reset_input_buffer()
         ser.write((cmd + "\r").encode("ascii"))
         sender = YModemSender(ser, args.verbose)
+        if switch_baud:
+            if not sender.wait_for_text(b"press ENTER", 15.0):
+                sys.exit("Target did not announce baudrate switch")
+            ser.baudrate = switch_baud
+            time.sleep(0.15)
+            ser.write(b"\r")
+            time.sleep(0.05)
         if not sender.wait_initial_c(12):
             tail = ser.read(4096)
             sys.exit("No YMODEM start byte 'C' from target; tail=%r" % tail[-200:])
         if not sender.send_file(args.image):
             sys.exit("YMODEM transfer failed")
-        # Print target output until prompt / reboot / error.
+        if switch_baud:
+            if not sender.wait_for_text(b"press ESC", 15.0):
+                sys.exit("Target did not announce baudrate restore")
+            ser.baudrate = args.base_baud
+            time.sleep(0.15)
+            ser.write(b"\x1b")
         out = bytearray()
-        end = time.time() + 30
+        end = time.time() + 60
         while time.time() < end:
             b = ser.read(4096)
             if b:
                 out.extend(b)
-                if b"ar7100>" in out or b"Rebooting" in out or b"failed" in out:
+                if (b"ar7100>" in out or b"Rebooting" in out or
+                        b"failed" in out or b"NOT modified" in out):
                     time.sleep(0.2)
                     out.extend(ser.read(4096))
                     break

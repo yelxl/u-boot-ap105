@@ -74,7 +74,8 @@ static char form_body[HTTPD_FORM_MAX + 1];
 static char env_body[6144];
 static char env_resp[6500];
 static char dyn_body[4096];
-static char dyn_resp[4600];
+static char index_resp[4600];
+static char about_resp[3600];
 static char upload_filename[64];
 static int webfailsafe_uploaded_pending = 0;
 static int webfailsafe_upgrade_on_ack = 0;
@@ -101,15 +102,15 @@ static const char *httpd_upgrade_type_name(int upg)
 	case WEBFAILSAFE_UPGRADE_TYPE_UBOOT:
 		return "Bootloader";
 	case WEBFAILSAFE_UPGRADE_TYPE_RAWFW:
-		return "通用固件(原样写入)";
+		return "通用固件(原样写入固件区)";
 	case WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH:
-		return "编程器固件(保留Bootloader/FIS)";
+		return "编程器固件(保留Bootloader/FIS/ENV)";
 	case WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_BOOT:
 		return "编程器固件(保留Bootloader,覆盖FIS/ENV)";
 	case WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_FIS:
-		return "编程器固件(保留FIS/ENV,覆盖Bootloader)";
+		return "编程器固件(保留Bootloader/FIS/ENV)";
 	case WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_ALL:
-		return "编程器固件(整片覆盖含Bootloader)";
+		return "编程器固件(完全覆盖含Bootloader)";
 	default:
 		return "固件";
 	}
@@ -303,7 +304,7 @@ static void httpd_apply_post_action(struct httpd_state *st,
 			else if (!strcmp(val, "fullflash_boot"))
 				st->upload_mode = WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_BOOT;
 			else if (!strcmp(val, "fullflash_fis"))
-				st->upload_mode = WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_FIS;
+				st->upload_mode = WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH;
 			else if (!strcmp(val, "fullflash_all"))
 				st->upload_mode = WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_ALL;
 		}
@@ -593,18 +594,18 @@ static void httpd_process_form(void)
 	httpd_send_redirect("/env.html?err=1");
 }
 
-static int httpd_wrap_html_response(int blen)
+static int httpd_wrap_html_response(char *dest, int destmax, int blen)
 {
-	int hlen = sprintf(dyn_resp,
+	int hlen = sprintf(dest,
 		"HTTP/1.0 200 OK\r\n"
 		"Server: uIP/BB1002\r\n"
 		"Content-Type: text/html; charset=UTF-8\r\n"
 		"Cache-Control: no-store\r\n"
 		"Content-Length: %d\r\n"
 		"Connection: close\r\n\r\n", blen);
-	if (hlen <= 0 || hlen + blen >= (int)sizeof(dyn_resp))
+	if (hlen <= 0 || hlen + blen >= destmax)
 		return 0;
-	memcpy(dyn_resp + hlen, dyn_body, blen);
+	memcpy(dest + hlen, dyn_body, blen);
 	return hlen + blen;
 }
 
@@ -638,7 +639,7 @@ static int httpd_build_index_response(void)
 		__DATE__, __TIME__, version_string);
 	if (blen <= 0 || blen >= (int)sizeof(dyn_body))
 		return 0;
-	return httpd_wrap_html_response(blen);
+	return httpd_wrap_html_response(index_resp, (int)sizeof(index_resp), blen);
 }
 
 static int httpd_build_about_response(void)
@@ -671,7 +672,7 @@ static int httpd_build_about_response(void)
 		version_string, __DATE__, __TIME__);
 	if (blen <= 0 || blen >= (int)sizeof(dyn_body))
 		return 0;
-	return httpd_wrap_html_response(blen);
+	return httpd_wrap_html_response(about_resp, (int)sizeof(about_resp), blen);
 }
 
 static int httpd_build_env_text_response(void)
@@ -905,6 +906,9 @@ void httpd_appcall(void){
 				return;
 			}
 
+			if (uip_newdata() || uip_acked() || uip_rexmit())
+				hs->count = 0;
+
 			// if we are pooled
 			if(uip_poll()){
 				unsigned int limit =
@@ -982,14 +986,14 @@ void httpd_appcall(void){
 					    strcmp((const char *)&uip_appdata[4], "/index.html") == 0) {
 						int len = httpd_build_index_response();
 						if (len > 0) {
-							httpd_send_response((u8_t *)dyn_resp, len);
+							httpd_send_response((u8_t *)index_resp, len);
 							return;
 						}
 					}
 					if (strcmp((const char *)&uip_appdata[4], "/about.html") == 0) {
 						int len = httpd_build_about_response();
 						if (len > 0) {
-							httpd_send_response((u8_t *)dyn_resp, len);
+							httpd_send_response((u8_t *)about_resp, len);
 							return;
 						}
 					}

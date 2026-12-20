@@ -307,7 +307,7 @@ typedef unsigned short uip_stats_t;
  *
  * \hideinitializer
  */
-#define UIP_CONNS       8
+#define UIP_CONNS       16
 
 /**
  * The maximum number of simultaneously listening TCP ports.
@@ -379,7 +379,7 @@ typedef unsigned short uip_stats_t;
  * This configiration option has no real implication, and it should be
  * left untouched.
  */ 
-#define UIP_TIME_WAIT_TIMEOUT 20
+#define UIP_TIME_WAIT_TIMEOUT 5
 
 
 /** @} */
@@ -397,7 +397,7 @@ typedef unsigned short uip_stats_t;
  *
  * \hideinitializer
  */
-#define UIP_ARPTAB_SIZE 2
+#define UIP_ARPTAB_SIZE 4
 
 /**
  * The maxium age of ARP table entries measured in 10ths of seconds.

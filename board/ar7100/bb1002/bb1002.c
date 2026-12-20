@@ -300,6 +300,21 @@ static int bb1002_kernel_header_valid(const unsigned char *p)
     return 1;
 }
 
+static char bb1002_last_boot_error[96];
+
+void bb1002_set_boot_error(const char *msg)
+{
+    if (!msg)
+        msg = "";
+    strncpy(bb1002_last_boot_error, msg, sizeof(bb1002_last_boot_error) - 1);
+    bb1002_last_boot_error[sizeof(bb1002_last_boot_error) - 1] = 0;
+}
+
+const char *bb1002_get_boot_error(void)
+{
+    return bb1002_last_boot_error;
+}
+
 int bb1002_rootfs_header_valid(const uchar *p)
 {
     /* SquashFS little-endian magic "hsqs" */
@@ -314,7 +329,9 @@ int bb1002_rootfs_header_valid(const uchar *p)
 static int do_bootopenwrt(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
 {
     char *bootargv[3];
+    int rc;
 
+    bb1002_set_boot_error("");
     printf("BB1002: checking OpenWrt PB42 layout:\n");
     printf("  kernel @ 0x%08lX (0x%06X-0x%06X)\n",
            (ulong)BB1002_KERNEL_ADDR, BB1002_KERNEL_OFFSET,
@@ -326,11 +343,13 @@ static int do_bootopenwrt(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
     if (!bb1002_kernel_header_valid((const unsigned char *)BB1002_KERNEL_ADDR)) {
         printf_err("No valid raw LZMA/uImage kernel at 0x%08lX\n",
                    (ulong)BB1002_KERNEL_ADDR);
+        bb1002_set_boot_error("no valid kernel header at 0xbf040000");
         return 1;
     }
     if (!bb1002_rootfs_header_valid((const unsigned char *)BB1002_ROOTFS_ADDR)) {
         printf_err("No valid SquashFS/JFFS2 rootfs at 0x%08lX\n",
                    (ulong)BB1002_ROOTFS_ADDR);
+        bb1002_set_boot_error("no valid rootfs at 0xbf150000");
         return 1;
     }
 
@@ -338,7 +357,10 @@ static int do_bootopenwrt(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
     bootargv[0] = "bootm";
     bootargv[1] = "0xbf040000";
     bootargv[2] = NULL;
-    return do_bootm(cmdtp, flag, 2, bootargv);
+    rc = do_bootm(cmdtp, flag, 2, bootargv);
+    if (rc)
+        bb1002_set_boot_error("kernel boot failed (bootm returned error)");
+    return rc;
 }
 
 /*-----------------------------------------------------------------------
@@ -512,6 +534,13 @@ int bb1002_get_status_text(char *buf, int max)
                      "OK" : "BAD",
                  bb1002_rootfs_header_valid((const unsigned char *)BB1002_ROOTFS_ADDR) ?
                      "OK" : "BAD");
+    n += sprintf(buf + n, "bootcmd: %s\nbootargs: %s\n",
+                 getenv("bootcmd") ? getenv("bootcmd") : "(null)",
+                 getenv("bootargs") ? getenv("bootargs") : "(null)");
+    n += sprintf(buf + n, "recovery_dhcp: %s (default=1; set 0 to disable)\n",
+                 getenv("recovery_dhcp") ? getenv("recovery_dhcp") : "(unset, enabled)");
+    if (bb1002_last_boot_error[0])
+        n += sprintf(buf + n, "Last boot error: %s\n", bb1002_last_boot_error);
     n += sprintf(buf + n, "LEDs: POWER=on RUN=GPIO6(low=on) WAN=VSC8601 PHY WLAN1/2=Wi-Fi card LEDs\n");
     if (have_pcf)
         n += sprintf(buf + n, "PCF8575: byte0=%02X byte1=%02X RESET=%s MODE=%s\n",
@@ -815,14 +844,28 @@ static int bb1002_parse_flash_mode(const char *s)
     return -1;
 }
 
+static int bb1002_hexval(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
 static int do_sflash(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
 {
     int type = WEBFAILSAFE_UPGRADE_TYPE_FIRMWARE;
     int do_reboot = 1;
+    int baud = 0;
     char *fs;
+    char *expect_md5 = NULL;
     ulong size;
     unsigned char digest[16];
     char md5hex[33];
+    char loadcmd[64];
     static const char hexc[] = "0123456789abcdef";
     int i;
 
@@ -833,15 +876,37 @@ static int do_sflash(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
             return 1;
         }
     }
-    if (argc > 2 &&
-        (!strcmp(argv[2], "noreboot") || !strcmp(argv[2], "0")))
-        do_reboot = 0;
+    for (i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "noreboot") || !strcmp(argv[i], "0")) {
+            do_reboot = 0;
+        } else if (!strncmp(argv[i], "md5=", 4)) {
+            expect_md5 = argv[i] + 4;
+            if (strlen(expect_md5) != 32) {
+                printf_err("md5= requires 32 hex characters!\n");
+                return 1;
+            }
+        } else if (argv[i][0] >= '0' && argv[i][0] <= '9') {
+            baud = (int)simple_strtoul(argv[i], NULL, 10);
+            if (baud < 1200 || baud > 3000000) {
+                printf_err("invalid baudrate: %d\n", baud);
+                return 1;
+            }
+        } else {
+            printf_err("unknown sflash argument: %s\n", argv[i]);
+            return 1;
+        }
+    }
 
-    printf("BB1002 serial flash: mode=%s, RAM=0x%X\n",
-           argc > 1 ? argv[1] : "firmware", CONFIG_LOADADDR);
+    printf("BB1002 serial flash: mode=%s, RAM=0x%X%s\n",
+           argc > 1 ? argv[1] : "firmware", CONFIG_LOADADDR,
+           baud ? ", YMODEM baud switching enabled" : "");
     printf("Start YMODEM transfer now (e.g. Tera Term / sx / custom sender)...\n");
     setenv("filesize", "0");
-    if (run_command("loady 0x81000000", 0) < 0) {
+    if (baud)
+        sprintf(loadcmd, "loady 0x81000000 %d", baud);
+    else
+        strcpy(loadcmd, "loady 0x81000000");
+    if (run_command(loadcmd, 0) < 0) {
         printf_err("loady command failed!\n");
         return 1;
     }
@@ -865,6 +930,18 @@ static int do_sflash(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
     }
     md5hex[32] = 0;
     printf("MD5: %s\n", md5hex);
+    if (expect_md5) {
+        for (i = 0; i < 32; i++) {
+            int hi = bb1002_hexval(expect_md5[i]);
+            int lo = bb1002_hexval(md5hex[i]);
+            if (hi < 0 || hi != lo) {
+                printf_err("MD5 mismatch! Expected %s\n", expect_md5);
+                printf_err("Flash NOT modified!\n");
+                return 1;
+            }
+        }
+        printf("MD5 matches expected value.\n");
+    }
 
     if (!httpd_validate_firmware(size, type)) {
         printf_err("firmware validation failed, Flash NOT modified!\n");
@@ -872,10 +949,10 @@ static int do_sflash(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
     }
     printf("Validation OK, writing Flash...\n");
     if (do_http_upgrade(size, type) < 0) {
-        printf_err("Flash write command failed!\n");
+        printf_err("Flash write/verify failed!\n");
         return 1;
     }
-    printf("Serial firmware flash completed.\n");
+    printf("Serial firmware flash completed (verified).\n");
     if (do_reboot) {
         printf("Rebooting in 500ms...\n");
         milisecdelay(500);
@@ -892,49 +969,13 @@ static int do_webhttpd(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
     return 0;
 }
 
-U_BOOT_CMD(
-    gpiomon, 2, 1, do_gpiomon,
-    "gpiomon - monitor GPIO input changes (default 30 seconds)\n",
-    "[seconds]\n    Keep GPIO[0..15] as inputs (except UART) and print changes\n"
-);
-
-U_BOOT_CMD(
-    gpioinfo, 1, 1, do_gpioinfo,
-    "gpioinfo - dump AR7100 GPIO registers and pin states\n",
-    "\n    Dump GPIO_OE/IN/OUT/FUNC/INT registers and bit states\n"
-);
-
-U_BOOT_CMD(
-    phydump, 1, 1, do_phydump,
-    "phydump - dump VSC8601 PHY registers 0..31\n",
-    "\n    Read all standard PHY registers through MDIO\n"
-);
-
-U_BOOT_CMD(
-    phystat, 1, 1, do_phystat,
-    "phystat - show VSC8601 link/speed/duplex status\n",
-    "\n    Decode VSC8601 BMSR (reg1) and AUX status (reg28)\n"
-);
-
-U_BOOT_CMD(
-    hwdiag, 1, 1, do_hwdiag,
-    "hwdiag - print BB1002 hardware diagnostic information\n",
-    "\n    Show RAM/flash/MAC/GPIO/PCF8575/PCI/PHY diagnostic information\n"
-);
-
-U_BOOT_CMD(
-    pciscan, 1, 1, do_pciscan,
-    "pciscan - list AR7161 PCI devices (Wi-Fi cards)\n",
-    "\n    Print PCI ID, subsystem ID, BAR and ROM BAR of each device\n"
-);
-
 #if defined(CONFIG_CMD_HTTPD)
 U_BOOT_CMD(
-    sflash, 3, 0, do_sflash,
+    sflash, 6, 0, do_sflash,
     "sflash  - download and flash firmware over serial (YMODEM)\n",
-    "[mode] [noreboot]\n"
-    "    mode: auto|firmware, uboot, rawfw, fullflash[_boot|_fis|_all]\n"
-    "    Loads image to 0x81000000 via YMODEM, validates, writes Flash\n"
+    "[mode] [baud] [md5=<32hex>] [noreboot]\n"
+    "    mode: auto|firmware, uboot, rawfw, fullflash[_boot]\n"
+    "    Loads image to 0x81000000 via YMODEM, validates, writes+verifies Flash\n"
 );
 
 #endif

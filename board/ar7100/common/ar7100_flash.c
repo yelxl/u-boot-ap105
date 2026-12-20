@@ -95,20 +95,48 @@ void flash_print_info (flash_info_t *info)
     printf("The hell do you want flinfo for??\n");
 }
 
+static int
+ar7100_flash_sector_is_erased(uint32_t off, int len)
+{
+    volatile unsigned char *p = (volatile unsigned char *)(CFG_FLASH_BASE + off);
+    int i;
+
+    for (i = 0; i < len; i++) {
+        if (p[i] != 0xff)
+            return 0;
+    }
+    return 1;
+}
+
 int
 flash_erase(flash_info_t *info, int s_first, int s_last)
 {
-    int i, sector_size = info->size/info->sector_count;
+    int i, retry, waited, sector_size = info->size/info->sector_count;
+    uint32_t off;
 
 #ifdef DEBUG
     printf("\nFirst %#x last %#x sector size %#x\n",
            s_first, s_last, sector_size);
 #endif
     for (i = s_first; i <= s_last; i++) {
-#ifdef DEBUG
-        printf("\b\b\b\b%4d", i);
-#endif
-        ar7100_spi_sector_erase(i * sector_size);
+        off = (uint32_t)i * sector_size;
+        for (retry = 0; retry < 3; retry++) {
+            ar7100_spi_sector_erase(off);
+            ar7100_spi_done();
+            /* Verify the sector is really erased (memory-mapped read). */
+            for (waited = 0; waited < 3000; waited++) {
+                if (ar7100_flash_sector_is_erased(off, sector_size))
+                    break;
+                udelay(1000);
+            }
+            if (waited < 3000)
+                break;
+            printf("Flash erase retry sector %d\n", i);
+        }
+        if (retry == 3) {
+            printf("Flash erase failed at sector %d\n", i);
+            return 1;
+        }
     }
     ar7100_spi_done();
 #ifdef DEBUG
@@ -140,6 +168,30 @@ write_buff(flash_info_t *info, uchar *source, ulong addr, ulong len)
         len_this_lp      = ((len - total) > bytes_this_page) ? bytes_this_page
                                                              : (len - total);
         ar7100_spi_write_page(dst, src, len_this_lp);
+        ar7100_spi_done();
+        {
+            volatile unsigned char *p =
+                (volatile unsigned char *)(CFG_FLASH_BASE + dst);
+            int i, ok = 0;
+            for (i = 0; i < 20; i++) {
+                int j;
+                ok = 1;
+                for (j = 0; j < len_this_lp; j++) {
+                    if (p[j] != src[j]) {
+                        ok = 0;
+                        break;
+                    }
+                }
+                if (ok)
+                    break;
+                udelay(100);
+            }
+            if (!ok) {
+                printf("\nFlash write verify failed at offset 0x%lX\n",
+                       (unsigned long)dst);
+                return 1;
+            }
+        }
         total += len_this_lp;
     }
 

@@ -19,6 +19,14 @@
 #include <config.h>
 #include <ar7100_soc.h>
 
+/* First fields must match gd_t in asm-mips/global_data.h. */
+struct bb1002_gd_prefix {
+    void *bd;
+    unsigned long flags;
+    unsigned long baudrate;
+};
+register volatile struct bb1002_gd_prefix *gd asm ("k0");
+
 #define		REG_OFFSET		4
 
 /* === END OF CONFIG === */
@@ -175,6 +183,21 @@ void serial_putc(u8 byte)
 
 void serial_setbrg (void)
 {
+    u32 ahb_freq = 100000000;
+    u32 baud, div;
+
+    baud = gd ? gd->baudrate : CONFIG_BAUDRATE;
+    if (baud < 1200)
+        baud = CONFIG_BAUDRATE;
+    ar7100_sys_frequency(0, 0, &ahb_freq);
+    div = ahb_freq / (16 * baud);
+    if (!div)
+        div = 1;
+
+    UART16550_WRITE(OFS_LINE_CONTROL, 0x83);
+    UART16550_WRITE(OFS_DIVISOR_LSB, (div & 0xff));
+    UART16550_WRITE(OFS_DIVISOR_MSB, ((div >> 8) & 0xff));
+    UART16550_WRITE(OFS_LINE_CONTROL, 0x03);
 }
 
 void serial_puts (const char *s)

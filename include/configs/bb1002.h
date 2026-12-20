@@ -138,7 +138,8 @@
 #define CONFIG_EXTRA_ENV_SETTINGS \
     "autoload=n\0" \
     "ethaddr=02:bb:10:02:00:01\0" \
-    "bootcmd=bootopenwrt\0"
+    "bootcmd=bootopenwrt\0" \
+    "recovery_dhcp=1\0"
 
 
 /*-----------------------------------------------------------------------
@@ -202,15 +203,17 @@
 #define CONFIG_MISC_INIT_R      1
 
 #define CONFIG_COMMANDS ( \
-    CONFIG_CMD_DFL       | \
-    CFG_CMD_MII          | \
-    CFG_CMD_PING         | \
-    CFG_CMD_NET          | \
-    CFG_CMD_ENV          | \
     CFG_CMD_FLASH        | \
+    CFG_CMD_MEMORY       | \
+    CFG_CMD_ENV          | \
     CFG_CMD_RUN          | \
+    CFG_CMD_NET          | \
+    CFG_CMD_PING         | \
+    CFG_CMD_DHCP         | \
+    CFG_CMD_MII          | \
     CFG_CMD_PCI          | \
-    CFG_CMD_DHCP         \
+    CFG_CMD_LOADB        | \
+    CFG_CMD_BOOTD          \
 )
 
 /* Default IP configuration

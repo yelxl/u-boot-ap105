@@ -1887,6 +1887,175 @@ void NetSendHttpd(void)
 #endif
 }
 
+#if defined(CONFIG_CMD_HTTPD)
+static void bb_dhcp_put16(uchar *p, unsigned short v)
+{
+	p[0] = (uchar)(v >> 8);
+	p[1] = (uchar)v;
+}
+
+static void bb_dhcp_put32(uchar *p, unsigned long v)
+{
+	p[0] = (uchar)(v >> 24);
+	p[1] = (uchar)(v >> 16);
+	p[2] = (uchar)(v >> 8);
+	p[3] = (uchar)v;
+}
+
+static unsigned short bb_dhcp_csum(const uchar *p, int len)
+{
+	unsigned long sum = 0;
+
+	while (len > 1) {
+		sum += ((unsigned long)p[0] << 8) | p[1];
+		p += 2;
+		len -= 2;
+	}
+	if (len)
+		sum += (unsigned long)p[0] << 8;
+	while (sum >> 16)
+		sum = (sum & 0xffff) + (sum >> 16);
+	return (unsigned short)(~sum);
+}
+
+/*
+ * Optional tiny DHCP server for web recovery (default enabled, set
+ * recovery_dhcp=0 to disable). It answers DISCOVER/REQUEST on UDP/67 with
+ * a fixed lease at server_ip + 1 so a PC needs no manual static address.
+ */
+static int bb1002_dhcp_handle(const uchar *pkt, int len)
+{
+	static uchar reply[400] __attribute__ ((aligned(32)));
+	const uchar *ip, *udp, *dhcp;
+	uchar *out_ip, *out_udp, *out_dhcp, *opt;
+	char *cfg;
+	int ihl, pos, msgtype = 0, req_ip_ok = 0;
+	unsigned long server_ip, mask_ip, offer_ip;
+	int dhcp_len, total;
+
+	cfg = getenv("recovery_dhcp");
+	if (cfg && cfg[0] == '0')
+		return 0;
+	if (len < 14 + 20 + 8 + 240)
+		return 0;
+	if (pkt[12] != 0x08 || pkt[13] != 0x00)
+		return 0;
+	ip = pkt + 14;
+	if ((ip[0] >> 4) != 4)
+		return 0;
+	ihl = (ip[0] & 0x0f) * 4;
+	if (ihl < 20 || ip[9] != 17)
+		return 0;
+	if (len < 14 + ihl + 8 + 240)
+		return 0;
+	udp = ip + ihl;
+	if (udp[2] != 0 || udp[3] != 67)
+		return 0;
+	dhcp = udp + 8;
+	if (dhcp[0] != 1 || dhcp[1] != 1 || dhcp[2] != 6)
+		return 0;
+	if (dhcp[236] != 0x63 || dhcp[237] != 0x82 ||
+	    dhcp[238] != 0x53 || dhcp[239] != 0x63)
+		return 0;
+
+	server_ip = ntohl((unsigned long)NetOurIP);
+	mask_ip = NetOurSubnetMask ? ntohl((unsigned long)NetOurSubnetMask) : 0xffffff00UL;
+	if (!server_ip || (server_ip & 0xff) == 0xff)
+		return 0;
+	offer_ip = (server_ip + 1) & 0xffffffffUL;
+	if (offer_ip == server_ip || !offer_ip ||
+	    (offer_ip & 0xff) == 0 || (offer_ip & 0xff) == 0xff)
+		return 0;
+
+	pos = 240;
+	while (pos < len - (14 + ihl + 8)) {
+		uchar code = dhcp[pos++];
+		uchar olen;
+		if (code == 0)
+			continue;
+		if (code == 255)
+			break;
+		if (pos >= len - (14 + ihl + 8))
+			break;
+		olen = dhcp[pos++];
+		if (pos + olen > len - (14 + ihl + 8))
+			break;
+		if (code == 53 && olen >= 1)
+			msgtype = dhcp[pos];
+		else if (code == 54 && olen == 4) {
+			unsigned long sid = ((unsigned long)dhcp[pos] << 24) |
+				((unsigned long)dhcp[pos+1] << 16) |
+				((unsigned long)dhcp[pos+2] << 8) | dhcp[pos+3];
+			if (sid != server_ip)
+				return 0;
+		} else if (code == 50 && olen == 4) {
+			unsigned long rip = ((unsigned long)dhcp[pos] << 24) |
+				((unsigned long)dhcp[pos+1] << 16) |
+				((unsigned long)dhcp[pos+2] << 8) | dhcp[pos+3];
+			req_ip_ok = (rip == offer_ip);
+		}
+		pos += olen;
+	}
+	if (msgtype != 1 && msgtype != 3)
+		return 0;
+	if (msgtype == 3 && req_ip_ok == 0) {
+		/* If option 50 was absent, still allow a renewing client with our IP. */
+		unsigned long ciaddr = ((unsigned long)dhcp[12] << 24) |
+			((unsigned long)dhcp[13] << 16) |
+			((unsigned long)dhcp[14] << 8) | dhcp[15];
+		if (ciaddr != offer_ip)
+			return 0;
+	}
+
+	memset(reply, 0, sizeof(reply));
+	/* Ethernet */
+	memset(reply, 0xff, 6);
+	memcpy(reply + 6, NetOurEther, 6);
+	reply[12] = 0x08; reply[13] = 0x00;
+	out_ip = reply + 14;
+	out_ip[0] = 0x45;
+	out_ip[8] = 64;
+	out_ip[9] = 17;
+	bb_dhcp_put32(out_ip + 12, server_ip);
+	bb_dhcp_put32(out_ip + 16, 0xffffffffUL);
+	out_udp = out_ip + 20;
+	bb_dhcp_put16(out_udp, 67);
+	bb_dhcp_put16(out_udp + 2, 68);
+	out_dhcp = out_udp + 8;
+	out_dhcp[0] = 2; /* BOOTREPLY */
+	out_dhcp[1] = 1; /* Ethernet */
+	out_dhcp[2] = 6; /* MAC len */
+	memcpy(out_dhcp + 4, dhcp + 4, 4); /* xid */
+	memcpy(out_dhcp + 10, dhcp + 10, 2); /* flags */
+	bb_dhcp_put32(out_dhcp + 16, offer_ip); /* yiaddr */
+	bb_dhcp_put32(out_dhcp + 20, server_ip); /* siaddr */
+	memcpy(out_dhcp + 28, dhcp + 28, 16); /* chaddr */
+	out_dhcp[236] = 0x63; out_dhcp[237] = 0x82;
+	out_dhcp[238] = 0x53; out_dhcp[239] = 0x63;
+	opt = out_dhcp + 240;
+	*opt++ = 53; *opt++ = 1; *opt++ = (msgtype == 1) ? 2 : 5;
+	*opt++ = 54; *opt++ = 4; bb_dhcp_put32(opt, server_ip); opt += 4;
+	*opt++ = 51; *opt++ = 4; bb_dhcp_put32(opt, 3600); opt += 4;
+	*opt++ = 1;  *opt++ = 4; bb_dhcp_put32(opt, mask_ip); opt += 4;
+	*opt++ = 3;  *opt++ = 4; bb_dhcp_put32(opt, server_ip); opt += 4;
+	*opt++ = 6;  *opt++ = 4; bb_dhcp_put32(opt, server_ip); opt += 4;
+	*opt++ = 58; *opt++ = 4; bb_dhcp_put32(opt, 1800); opt += 4;
+	*opt++ = 59; *opt++ = 4; bb_dhcp_put32(opt, 3150); opt += 4;
+	*opt++ = 255;
+	dhcp_len = (int)(opt - out_dhcp);
+	if (dhcp_len < 300) {
+		memset(opt, 0, 300 - dhcp_len);
+		dhcp_len = 300;
+	}
+	total = 14 + 20 + 8 + dhcp_len;
+	bb_dhcp_put16(out_ip + 2, 20 + 8 + dhcp_len);
+	bb_dhcp_put16(out_ip + 10, bb_dhcp_csum(out_ip, 20));
+	bb_dhcp_put16(out_udp + 4, 8 + dhcp_len);
+	eth_send(reply, total);
+	return 1;
+}
+#endif /* CONFIG_CMD_HTTPD */
+
 void NetReceiveHttpd(volatile uchar *inpkt, int len)
 {
 	struct uip_eth_hdr *eth_hdr = (struct uip_eth_hdr *)uip_buf;
@@ -1895,6 +2064,10 @@ void NetReceiveHttpd(volatile uchar *inpkt, int len)
 		return;
 	}
 
+#if defined(CONFIG_CMD_HTTPD)
+	if (bb1002_dhcp_handle((const uchar *)inpkt, len))
+		return;
+#endif
 	memcpy(uip_buf, (const void *)inpkt, len);
 	uip_len = len;
 

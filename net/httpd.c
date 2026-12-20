@@ -109,6 +109,22 @@ static int is_rootfs_magic(const unsigned char *p)
 	       (p[0] == 0x85 && p[1] == 0x19);
 }
 
+static int image_contains(const unsigned char *p, unsigned long size,
+			  const char *needle)
+{
+	unsigned long nlen = strlen(needle);
+	unsigned long i;
+
+	if (!nlen || size < nlen)
+		return 0;
+	for (i = 0; i <= size - nlen; i++) {
+		if (p[i] == (unsigned char)needle[0] &&
+		    !memcmp(p + i, needle, nlen))
+			return 1;
+	}
+	return 0;
+}
+
 /* Find an appended rootfs (SquashFS/JFFS2) after a uImage kernel. */
 static int parse_uimage_rootfs(const unsigned char *p, unsigned long size,
 			       unsigned long *prefix_len,
@@ -243,8 +259,13 @@ int httpd_validate_firmware(const ulong size, const int upgrade_type)
 	unsigned long klen = 0, rlen = 0;
 
 	if (upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_UBOOT) {
-		if (size == 0 || size > CONFIG_MAX_UBOOT_SIZE) {
-			printf_err("U-Boot image too big!\n");
+		if (size < 4096 || size > CONFIG_MAX_UBOOT_SIZE) {
+			printf_err("invalid U-Boot image size 0x%lX!\n", size);
+			return 0;
+		}
+		if (!image_contains(image, size, "BB1002")) {
+			printf_err("U-Boot image does not contain BB1002 signature!\n");
+			printf_err("Refusing to overwrite bootloader with unknown image.\n");
 			return 0;
 		}
 		return 1;
@@ -333,6 +354,12 @@ int do_http_upgrade(const ulong size, const int upgrade_type){
 	flash_info_t *info = &flash_info[0];
 	unsigned int sector_size = CFG_FLASH_SECTOR_SIZE;
 	unsigned int backup_size = 0;
+	unsigned long vsrc1 = 0, vdst1 = 0, vlen1 = 0;
+	unsigned long vsrc2 = 0, vdst2 = 0, vlen2 = 0;
+	ulong crc_src, crc_dst;
+	int rc;
+
+	(void)info;
 
 	if(upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_UBOOT){
 
@@ -368,7 +395,9 @@ int do_http_upgrade(const ulong size, const int upgrade_type){
 				CONFIG_LOADADDR,
 				CFG_FLASH_BASE,
 				backup_size);
-		(void)info;
+		vsrc1 = CONFIG_LOADADDR;
+		vdst1 = CFG_FLASH_BASE;
+		vlen1 = backup_size;
 
 	} else if(upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_FIRMWARE){
 		unsigned char *image = (unsigned char *)CONFIG_LOADADDR;
@@ -388,6 +417,12 @@ int do_http_upgrade(const ulong size, const int upgrade_type){
 				BB1002_ROOTFS_BASE, rlen,
 				CONFIG_LOADADDR + BB1002_COMBINED_HDR_SIZE + klen,
 				BB1002_ROOTFS_BASE, rlen);
+			vsrc1 = CONFIG_LOADADDR + BB1002_COMBINED_HDR_SIZE;
+			vdst1 = BB1002_FIRMWARE_BASE;
+			vlen1 = klen;
+			vsrc2 = CONFIG_LOADADDR + BB1002_COMBINED_HDR_SIZE + klen;
+			vdst2 = BB1002_ROOTFS_BASE;
+			vlen2 = rlen;
 		} else if (parse_raw_split_image(image, size, &klen, &rlen)) {
 			printf("Detected raw split firmware image: kernel 0x%lX, rootfs 0x%lX\n",
 			       klen, rlen);
@@ -398,6 +433,12 @@ int do_http_upgrade(const ulong size, const int upgrade_type){
 				CONFIG_LOADADDR, BB1002_FIRMWARE_BASE, klen,
 				BB1002_ROOTFS_BASE, rlen,
 				CONFIG_LOADADDR + klen, BB1002_ROOTFS_BASE, rlen);
+			vsrc1 = CONFIG_LOADADDR;
+			vdst1 = BB1002_FIRMWARE_BASE;
+			vlen1 = klen;
+			vsrc2 = CONFIG_LOADADDR + klen;
+			vdst2 = BB1002_ROOTFS_BASE;
+			vlen2 = rlen;
 		} else if (parse_uimage_rootfs(image, size, &klen, &rlen)) {
 			printf("Detected uImage + rootfs image: kernel 0x%lX, rootfs 0x%lX\n",
 			       klen, rlen);
@@ -408,6 +449,12 @@ int do_http_upgrade(const ulong size, const int upgrade_type){
 				CONFIG_LOADADDR, BB1002_FIRMWARE_BASE, klen,
 				BB1002_ROOTFS_BASE, rlen,
 				CONFIG_LOADADDR + klen, BB1002_ROOTFS_BASE, rlen);
+			vsrc1 = CONFIG_LOADADDR;
+			vdst1 = BB1002_FIRMWARE_BASE;
+			vlen1 = klen;
+			vsrc2 = CONFIG_LOADADDR + klen;
+			vdst2 = BB1002_ROOTFS_BASE;
+			vlen2 = rlen;
 		} else if (is_valid_raw_lzma(image, size) ||
 			   is_valid_uimage(image, size)) {
 			if (size > BB1002_KERNEL_SIZE) {
@@ -425,6 +472,9 @@ int do_http_upgrade(const ulong size, const int upgrade_type){
 				CONFIG_LOADADDR,
 				WEBFAILSAFE_UPLOAD_KERNEL_ADDRESS,
 				size);
+			vsrc1 = CONFIG_LOADADDR;
+			vdst1 = WEBFAILSAFE_UPLOAD_KERNEL_ADDRESS;
+			vlen1 = size;
 		} else {
 			printf_err("unrecognised firmware image header!\n");
 			printf("Expected an OpenWrt PB42 sysupgrade.bin, "
@@ -439,23 +489,41 @@ int do_http_upgrade(const ulong size, const int upgrade_type){
 				"erase 0x%lX +0x%lX; cp.b 0x%lX 0x%lX 0x%lX",
 				BB1002_FIRMWARE_BASE, fwsz,
 				CONFIG_LOADADDR, BB1002_FIRMWARE_BASE, size);
+		vsrc1 = CONFIG_LOADADDR;
+		vdst1 = BB1002_FIRMWARE_BASE;
+		vlen1 = size;
 
 	} else if(upgrade_type >= WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH &&
 		  upgrade_type <= WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_ALL){
-		unsigned long start = 0, end = CFG_FLASH_SIZE;
-		if (upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH) {
-			start = 0x40000; end = 0xFE0000;
-		} else if (upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_BOOT) {
-			start = 0x40000; end = CFG_FLASH_SIZE;
-		} else if (upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_FIS) {
-			start = 0; end = 0xFE0000;
+		/*
+		 * Auto-trim the uploaded programmer image: NEVER write the
+		 * bootloader region 0x000000-0x03ffff from an arbitrary
+		 * full-flash image. Bootloader updates must go through the
+		 * validated UBOOT upgrade path instead.
+		 */
+		unsigned long start = BB1002_UBOOT_OFFSET + BB1002_UBOOT_SIZE;
+		unsigned long end = CFG_FLASH_SIZE;
+		if (upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH ||
+		    upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_FIS) {
+			end = 0xFE0000;
+		} else if (upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_ALL) {
+			start = 0;
+			end = CFG_FLASH_SIZE;
 		}
-		printf("\n\n****************************\n* PROGRAMMER IMAGE UPGRADE *\n* DO NOT POWER OFF DEVICE! *\n****************************\n\n");
+		printf("\n\n****************************\n* PROGRAMMER IMAGE UPGRADE *\n");
+		if (start == 0)
+			printf("* FULL 16MB OVERWRITE (including Bootloader!) *\n");
+		else
+			printf("* Bootloader region auto-trimmed (preserved) *\n");
+		printf("****************************\n\n");
 		sprintf(buf,
 				"erase 0x%lX +0x%lX; cp.b 0x%lX 0x%lX 0x%lX",
 				CFG_FLASH_BASE + start, end - start,
 				CONFIG_LOADADDR + start,
 				CFG_FLASH_BASE + start, end - start);
+		vsrc1 = CONFIG_LOADADDR + start;
+		vdst1 = CFG_FLASH_BASE + start;
+		vlen1 = end - start;
 
 	} else if(upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_ART){
 
@@ -485,9 +553,35 @@ int do_http_upgrade(const ulong size, const int upgrade_type){
 	}
 
 	printf("Executing: %s\n\n", buf);
-	return(run_command(buf, 0));
+	rc = run_command(buf, 0);
+	if (rc < 0) {
+		printf_err("Flash command failed (rc=%d)!\n", rc);
+		return(-1);
+	}
 
-	return(-1);
+	if (vlen1) {
+		crc_src = crc32(0, (const unsigned char *)vsrc1, (uint)vlen1);
+		crc_dst = crc32(0, (const unsigned char *)vdst1, (uint)vlen1);
+		if (crc_src != crc_dst) {
+			printf_err("Flash verify failed: 0x%lX..0x%lX CRC %08lX != %08lX\n",
+				   vdst1, vdst1 + vlen1 - 1, crc_dst, crc_src);
+			return(-1);
+		}
+		printf("Verify OK: 0x%lX..0x%lX CRC32=%08lX\n",
+		       vdst1, vdst1 + vlen1 - 1, crc_src);
+	}
+	if (vlen2) {
+		crc_src = crc32(0, (const unsigned char *)vsrc2, (uint)vlen2);
+		crc_dst = crc32(0, (const unsigned char *)vdst2, (uint)vlen2);
+		if (crc_src != crc_dst) {
+			printf_err("Flash verify failed: 0x%lX..0x%lX CRC %08lX != %08lX\n",
+				   vdst2, vdst2 + vlen2 - 1, crc_dst, crc_src);
+			return(-1);
+		}
+		printf("Verify OK: 0x%lX..0x%lX CRC32=%08lX\n",
+		       vdst2, vdst2 + vlen2 - 1, crc_src);
+	}
+	return(0);
 }
 
 // info about current progress of failsafe mode

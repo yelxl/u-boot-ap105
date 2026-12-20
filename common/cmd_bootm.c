@@ -211,9 +211,11 @@ static int do_bootm_raw_lzma(cmd_tbl_t *cmdtp, int flag,
 	/* Only boot OpenWrt if both kernel and rootfs are present. */
 	if (addr == BB1002_KERNEL_ADDR &&
 	    !bb1002_rootfs_header_valid((const uchar *)BB1002_ROOTFS_ADDR)) {
+		extern void bb1002_set_boot_error(const char *msg);
 		printf("rootfs at 0x%08lx is missing or invalid!\n",
 		       (ulong)BB1002_ROOTFS_ADDR);
 		printf("Starting web recovery is recommended (http://192.168.1.1/).\n");
+		bb1002_set_boot_error("raw LZMA kernel found but rootfs missing/invalid");
 		return 1;
 	}
 #endif
@@ -297,9 +299,11 @@ int do_bootm (cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
 #ifdef CFG_BOARD_BB1002
 	if (addr == BB1002_KERNEL_ADDR && ntohl(hdr->ih_magic) == IH_MAGIC &&
 	    !bb1002_rootfs_header_valid((const uchar *)BB1002_ROOTFS_ADDR)) {
+		extern void bb1002_set_boot_error(const char *msg);
 		printf("rootfs at 0x%08lx is missing or invalid!\n",
 		       (ulong)BB1002_ROOTFS_ADDR);
 		printf("Starting web recovery is recommended (http://192.168.1.1/).\n");
+		bb1002_set_boot_error("uImage kernel found but rootfs missing/invalid");
 		return 1;
 	}
 #endif
