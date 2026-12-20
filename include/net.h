@@ -367,6 +367,12 @@ extern int NetTimeOffset;			/* offset time from UTC		*/
 /* Initialize the network adapter */
 extern int	NetLoop(proto_t);
 
+#if defined(CONFIG_CMD_HTTPD)
+extern int	NetLoopHttpd(void);
+extern void	NetSendHttpd(void);
+extern void	NetReceiveHttpd(volatile uchar *, int);
+#endif
+
 /* Shutdown adapters and cleanup */
 extern void	NetStop(void);
 

@@ -90,8 +90,9 @@ ar7100_ddr_tap_set(uint8_t set)
 void ar7100_ddr_tap_config(void)
 {
     uint8_t set, prev, dummy;
-    int i, j, k, floor, ceiling;
-    uint16_t *p = 0xa0003000, *p_ca = 0x80003000;
+    int i, j, k, floor = 0, ceiling = 0;
+    uint16_t *p = (uint16_t *)0xa0003000;
+    uint16_t *p_ca = (uint16_t *)0x80003000;
 
     ar7100_reg_rmw_set(AR7100_DDR_CONFIG, AR7100_DDR_CONFIG_16BIT);
 
@@ -115,7 +116,7 @@ void ar7100_ddr_tap_config(void)
         }
         printf("didnt work written %#x read %#x\n", tap_pattern[2], 
                 *(p_ca + 2));
-        flush_cache(p_ca, 8);
+        flush_cache((ulong)p_ca, 8);
     }
 
     for(k = sizeof(tap_settings) - 1; k > i; k--) {
@@ -135,7 +136,7 @@ void ar7100_ddr_tap_config(void)
         }
         printf("didnt work written %#x read %#x\n", tap_pattern[2], 
                 *(p_ca + 2));
-        flush_cache(p_ca, 8);
+        flush_cache((ulong)p_ca, 8);
     }
     /*
      * If the min and max delay both worked, lets pick a default
@@ -157,9 +158,10 @@ void ar7100_ddr_tap_config(void)
 }
 
 ar7100_ddr_width_t
-ar7100_ddr_get_width()
+ar7100_ddr_get_width(void)
 {
-    volatile uint32_t *p = 0xa0000000, *p1 = 0xa0001000;
+    volatile uint32_t *p = (volatile uint32_t *)0xa0000000;
+    volatile uint32_t *p1 = (volatile uint32_t *)0xa0001000;
     uint32_t pat = 0x12345678, rd;
 
     *p  = pat;
@@ -195,7 +197,7 @@ ar7100_ddr_get_width()
 int sanity_mem_check(int mem_size) 
 {
 	int data=0xaaaa5555,i,ret=0;
-        volatile unsigned int *ptr = KSEG1;
+        volatile unsigned int *ptr = (volatile unsigned int *)KSEG1;
 
 	for(i = 0; i < ((mem_size * AR7100_DDR_SIZE_INCR) / 4096) ; i++) {
 		
@@ -216,9 +218,9 @@ int sanity_mem_check(int mem_size)
 	return ret;
 }
 int
-ar7100_ddr_find_size()
+ar7100_ddr_find_size(void)
 {
-    uint8_t  *p = KSEG1, pat = 0x77;
+    uint8_t  *p = (uint8_t *)KSEG1, pat = 0x77;
     int i, incr = AR7100_DDR_SIZE_INCR;
 
     *p = pat;

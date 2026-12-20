@@ -224,6 +224,18 @@ void do_bootm_linux (cmd_tbl_t * cmdtp, int flag, int argc, char *argv[],
 	sprintf (env_buf, "0x%X", (uint) (gd->bd->bi_flashsize));
 	linux_env_set ("flash_size", env_buf);
 
+	/*
+	 * OpenWrt's ar71xx/MIPS prom_init() appends the ethaddr entry
+	 * from the bootloader environment array (fw_arg2) to
+	 * arcs_cmdline.  Linux then parses "ethaddr=" from there and
+	 * configures eth0 with this MAC instead of a random address.
+	 */
+	{
+		char *ethaddr = getenv ("ethaddr");
+		if (ethaddr && ethaddr[0])
+			linux_env_set ("ethaddr", ethaddr);
+	}
+
 	/* we assume that the kernel is in place */
 	printf ("\nStarting kernel ...\n\n");
 

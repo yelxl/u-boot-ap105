@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Breed Web 恢复控制台</title>
+<link rel="stylesheet" href="/style.css" type="text/css" />
+</head>
+<body>
+<div id="container">
+<div id="breed_console">Breed Web 恢复控制台</div>
+<div id="nav"><ul id="navbar">
+<li><a href="/">系统信息</a></li>
+<li class="current_nav">固件更新</li>
+<li><a href="/backup.html">固件备份</a></li>
+<li><a href="/reboot.html">重启</a></li>
+<li><a href="/about.html">关于</a></li>
+<div id="page">
+<form action="/upload.html" method="post" enctype="multipart/form-data" onsubmit="return file_check()">
+	<div id="fw_type">
+		<ul>
+			<li><a id="fw_type_generic" class="fw_type_clicked" onclick="switch_type(0)">常规固件</a></li>
+			<li><a id="fw_type_boot" class="fw_type_unclicked" onclick="switch_type(1)">Bootloader</a></li>
+		</ul>
+	<div class="clearfloat"> </div>
+	</div>
+	<div id="fw_files">
+		<table class="system_info">
+			<tr>
+				<td class="th"><label for="fw_file" id="fw_label">固件</label></td>
+				<td><input type="file" name="firmware" id="fw_file" class="fw_upload" onchange="hit_checkbox()" /></td>
+			</tr>
+			<tr class="g">
+				<td class="th"><label>闪存布局</label></td>
+				<td><select name="flash_layout" id="flash_layout"><option value="AUTO">自动识别</option><option value="PB42">OpenWrt PB42/PB44 combined</option></select></td>
+			</tr>
+			<tr class="ed">
+				<td class="th">说明</td>
+				<td id="fw_note">支持 OpenWrt PB42 combined sysupgrade.bin、裸 LZMA 内核或 uImage</td>
+			</tr>
+		</table>
+	</div>
+	<div id="fw_options">
+		<div id="fw_autoreboot">
+			<input type="checkbox" name="autoreboot" id="autoreboot" value="1" checked="checked" />
+			<label for="autoreboot">自动重启</label>
+		</div>
+	</div>
+	<div class="operate">
+		<button type="submit">上传</button>
+		<input type="hidden" name="submit" value="Upload" />
+	</div>
+</form>
+<script type="text/javascript">
+var cur_type = 0;
+function switch_type(t) {
+	cur_type = t;
+	var g = document.getElementById("fw_type_generic");
+	var b = document.getElementById("fw_type_boot");
+	var f = document.getElementById("fw_file");
+	var l = document.getElementById("fw_label");
+	var n = document.getElementById("fw_note");
+	f.value = "";
+	if (t == 0) {
+		g.className = "fw_type_clicked";
+		b.className = "fw_type_unclicked";
+		f.name = "firmware";
+		l.innerHTML = "固件";
+		n.innerHTML = "支持 OpenWrt PB42 combined sysupgrade.bin、裸 LZMA 内核或 uImage";
+	} else {
+		b.className = "fw_type_clicked";
+		g.className = "fw_type_unclicked";
+		f.name = "uboot";
+		l.innerHTML = "Bootloader";
+		n.innerHTML = "支持最大 256KB 的 U-Boot 镜像，请先备份完整 Flash";
+	}
+}
+function hit_checkbox() {}
+function file_check() {
+	var f = document.getElementById("fw_file");
+	if (!f.value) {
+		alert("请选择至少一个文件");
+		return false;
+	}
+	return true;
+}
+</script>
+</div>
+</ul></div>
+<div class="clearfloat"> </div>
+</div>
+</body>
+</html>

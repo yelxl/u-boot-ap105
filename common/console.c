@@ -232,6 +232,30 @@ void printf (const char *fmt, ...)
 	puts (printbuffer);
 }
 
+void printf_err(const char *fmt, ...)
+{
+	va_list args;
+	char printbuffer[CFG_PBSIZE];
+
+	va_start(args, fmt);
+	puts("## Error: ");
+	vsprintf(printbuffer, fmt, args);
+	va_end(args);
+	puts(printbuffer);
+}
+
+void printf_wrn(const char *fmt, ...)
+{
+	va_list args;
+	char printbuffer[CFG_PBSIZE];
+
+	va_start(args, fmt);
+	puts("** Warning: ");
+	vsprintf(printbuffer, fmt, args);
+	va_end(args);
+	puts(printbuffer);
+}
+
 void vprintf (const char *fmt, va_list args)
 {
 	uint i;

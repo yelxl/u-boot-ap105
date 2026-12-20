@@ -28,9 +28,9 @@ include $(TOPDIR)/config.mk
 LIB	= libnet.a
 
 ifeq ($(COMPRESSED_UBOOT),1)
-OBJS	= net.o tftp.o rarp.o eth.o
+OBJS	= net.o tftp.o rarp.o eth.o httpd.o
 else
-OBJS	= net.o tftp.o bootp.o rarp.o eth.o nfs.o sntp.o
+OBJS	= net.o tftp.o bootp.o rarp.o eth.o nfs.o sntp.o httpd.o
 endif
 
 all:	$(LIB)

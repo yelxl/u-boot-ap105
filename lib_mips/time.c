@@ -80,6 +80,12 @@ void udelay (unsigned long usec)
 		/*NOP*/;
 }
 
+void milisecdelay (unsigned long msec)
+{
+	while (msec--)
+		udelay(1000);
+}
+
 /*
  * This function is derived from PowerPC code (read timebase as long long).
  * On MIPS it just returns the timer value.

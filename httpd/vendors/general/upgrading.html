@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Breed Web 恢复控制台</title>
+<link rel="stylesheet" href="/style.css" type="text/css" />
+</head>
+<body>
+<div id="container">
+<div id="breed_console">Breed Web 恢复控制台</div>
+<div id="upgrade_confirm">
+<h4>操作正在进行</h4>
+<div id="upgrade_list">
+<p class="prompt">固件正在写入，请耐心等待至设备自动重启<br />刷写完成后设备将自动重启进入固件</p>
+<div id="progress_container">
+<div id="progress_bar" style="width:0"></div>
+<div id="progress_prompt">0%</div>
+</div>
+<div id="freq_notice">警告：在操作进行过程中请不要断开电源</div>
+</div>
+</div>
+<div class="clearfloat"> </div>
+</div>
+</body>
+</html>
+<script type="text/javascript">
+var p=0,b=document.getElementById("progress_bar"),t=document.getElementById("progress_prompt");
+var iv=setInterval(function(){if(p<99){p+=1;b.style.width=p+"%";t.innerHTML=p+"%";if(p>=50)t.style.color="#ffffff";}},300);
+</script>

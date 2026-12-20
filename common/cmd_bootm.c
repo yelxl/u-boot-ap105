@@ -43,6 +43,9 @@ DECLARE_GLOBAL_DATA_PTR;
 
  /*cmd_boot.c*/
  extern int do_reset (cmd_tbl_t *cmdtp, int flag, int argc, char *argv[]);
+#if defined(CONFIG_AR7100) || defined(CONFIG_AR7240)
+ extern void mips_cache_flush(void);
+#endif
 
 #if (CONFIG_COMMANDS & CFG_CMD_DATE) || defined(CONFIG_TIMESTAMP)
 #include <rtc.h>
@@ -153,6 +156,112 @@ ulong load_addr = CFG_LOAD_ADDR;		/* Default Load Address */
 
 #define CONFIG_LZMA 1
 
+#if defined(CONFIG_BB1002_KERNEL_LOADADDR)
+#ifdef CFG_BOARD_BB1002
+extern int bb1002_rootfs_header_valid(const uchar *p);
+#endif
+/*
+ * PB4X/PB42 OpenWrt images store a raw LZMA-alone kernel at the start
+ * of the firmware partition instead of an U-Boot uImage wrapper.
+ * Check the 13-byte LZMA-alone header before trying to boot it.
+ */
+static int raw_lzma_header_ok(const uchar *p, ulong *usize)
+{
+	unsigned int props = p[0];
+	unsigned int dict;
+	unsigned long long size = 0;
+	int i;
+
+	if (props >= (9 * 5 * 5))
+		return 0;
+
+	dict = (unsigned int)p[1] |
+	       ((unsigned int)p[2] << 8) |
+	       ((unsigned int)p[3] << 16) |
+	       ((unsigned int)p[4] << 24);
+
+	if (dict < 4096 || dict > (64U << 20))
+		return 0;
+
+	for (i = 0; i < 8; i++)
+		size |= ((unsigned long long)p[5 + i]) << (8 * i);
+
+	if (size == 0 || size > CFG_BOOTM_LEN)
+		return 0;
+
+	*usize = (ulong)size;
+	return 1;
+}
+
+static int do_bootm_raw_lzma(cmd_tbl_t *cmdtp, int flag,
+			     int argc, char *argv[], ulong addr)
+{
+	uchar *src = (uchar *)addr;
+	ulong usize = 0;
+	int unc_len = CFG_BOOTM_LEN;
+	ulong s_len;
+	ulong iflag;
+	int rc;
+	ulong load = CONFIG_BB1002_KERNEL_LOADADDR;
+
+	if (!raw_lzma_header_ok(src, &usize))
+		return -1;
+
+#ifdef CFG_BOARD_BB1002
+	/* Only boot OpenWrt if both kernel and rootfs are present. */
+	if (addr == BB1002_KERNEL_ADDR &&
+	    !bb1002_rootfs_header_valid((const uchar *)BB1002_ROOTFS_ADDR)) {
+		printf("rootfs at 0x%08lx is missing or invalid!\n",
+		       (ulong)BB1002_ROOTFS_ADDR);
+		printf("Starting web recovery is recommended (http://192.168.1.1/).\n");
+		return 1;
+	}
+#endif
+
+	if (addr >= CFG_FLASH_BASE &&
+	    addr < CFG_FLASH_BASE + CFG_FLASH_SIZE)
+		s_len = CFG_FLASH_BASE + CFG_FLASH_SIZE - addr;
+	else
+		s_len = CFG_BOOTM_LEN;
+
+	printf("## Booting raw LZMA kernel at %08lx to %08lx (%lu bytes)\n",
+	       addr, load, usize);
+	printf("   Uncompressing Kernel Image ... ");
+
+	rc = lzma_inflate(src, (int)s_len, (uchar *)load, &unc_len);
+	if (rc != LZMA_RESULT_OK) {
+		printf("LZMA ERROR %d\n", rc);
+		return 1;
+	}
+	puts("OK\n");
+
+	/* Prepare a fake uImage header for the MIPS Linux boot path. */
+	memset(&header, 0, sizeof(header));
+	header.ih_magic = htonl(IH_MAGIC);
+	header.ih_load = htonl(load);
+	header.ih_ep = htonl(load);
+	header.ih_size = htonl(unc_len);
+	header.ih_os = IH_OS_LINUX;
+	header.ih_arch = IH_CPU_MIPS;
+	header.ih_type = IH_TYPE_KERNEL;
+	header.ih_comp = IH_COMP_NONE;
+	strncpy((char *)header.ih_name, "raw LZMA kernel", IH_NMLEN);
+
+	iflag = disable_interrupts();
+
+	/* Make sure the decompressed code is visible to the CPU. */
+	flush_cache(load, unc_len);
+	mips_cache_flush();
+
+	do_bootm_linux(cmdtp, flag, argc, argv, load, NULL, 0);
+
+	if (iflag)
+		enable_interrupts();
+
+	return 1;
+}
+#endif /* CONFIG_BB1002_KERNEL_LOADADDR */
+
 int do_bootm (cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
 {
 	ulong	iflag;
@@ -186,6 +295,15 @@ int do_bootm (cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
 	memmove (&header, (char *)addr, sizeof(image_header_t));
 
 	if (ntohl(hdr->ih_magic) != IH_MAGIC) {
+#if defined(CONFIG_BB1002_KERNEL_LOADADDR)
+		{
+			ulong raw_size;
+
+			if (raw_lzma_header_ok((uchar *)addr, &raw_size))
+				return do_bootm_raw_lzma(cmdtp, flag, argc,
+							 argv, addr);
+		}
+#endif
 #ifdef __I386__	/* correct image format not implemented yet - fake it */
 		if (fake_header(hdr, (void*)addr, -1) != NULL) {
 			/* to compensate for the addition below */

@@ -514,6 +514,18 @@ ulong	bootcount_load (void);
 /* $(CPU)/.../<eth> */
 void mii_init (void);
 
+/* lib_$(ARCH)/time.c */
+void	milisecdelay   (unsigned long msec);
+
+/* common/console.c */
+void	printf_err     (const char *fmt, ...);
+void	printf_wrn     (const char *fmt, ...);
+
+/* board specific recovery helpers */
+int	reset_button_status (void);
+void	all_led_on     (void);
+void	all_led_off    (void);
+
 /* $(CPU)/.../lcd.c */
 ulong	lcd_setmem (ulong);
 

@@ -33,6 +33,12 @@ extern int gt6426x_eth_initialize(bd_t *bis);
 #endif
 
 extern int au1x00_enet_initialize(bd_t*);
+#if defined(CONFIG_AR7100)
+extern int ag7100_enet_initialize(bd_t*);
+#endif
+#if defined(CONFIG_AR7240)
+extern int ag7240_enet_initialize(bd_t*);
+#endif
 extern int dc21x4x_initialize(bd_t*);
 extern int e1000_initialize(bd_t*);
 extern int eepro100_initialize(bd_t*);

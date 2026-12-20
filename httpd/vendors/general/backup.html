@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Breed Web 恢复控制台</title>
+<link rel="stylesheet" href="/style.css" type="text/css" />
+</head>
+<body>
+<div id="container">
+<div id="breed_console">Breed Web 恢复控制台</div>
+<div id="nav"><ul id="navbar">
+<li><a href="/">系统信息</a></li>
+<li><a href="/upgrade.html">固件更新</a></li>
+<li class="current_nav">固件备份</li>
+<li><a href="/reboot.html">重启</a></li>
+<li><a href="/about.html">关于</a></li>
+<div id="page">
+<div id="freq_notice">
+	单击按钮备份相应的数据
+</div>
+<div class="operate">
+	<button type="button" onclick="window.open('/backup_uboot.bin')">Bootloader</button>
+	<br />
+	<button type="button" onclick="window.open('/backup_fw.bin')">固件</button>
+	<br />
+	<button type="button" onclick="window.open('/backup.bin')">编程器固件</button>
+	<br />
+</div>
+</div>
+</ul></div>
+<div class="clearfloat"> </div>
+</div>
+</body>
+</html>

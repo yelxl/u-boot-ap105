@@ -86,7 +86,7 @@ flash_init (void)
     /*
      * hook into board specific code to fill flash_info
      */
-    return (flash_get_geom(&flash_info));
+    return (flash_get_geom(&flash_info[0]));
 }
 
 
@@ -136,7 +136,7 @@ write_buff(flash_info_t *info, uchar *source, ulong addr, ulong len)
     while(total < len) {
         src              = source + total;
         dst              = addr   + total;
-        bytes_this_page  = AR7100_SPI_PAGE_SIZE - (addr % AR7100_SPI_PAGE_SIZE);
+        bytes_this_page  = AR7100_SPI_PAGE_SIZE - (dst % AR7100_SPI_PAGE_SIZE);
         len_this_lp      = ((len - total) > bytes_this_page) ? bytes_this_page
                                                              : (len - total);
         ar7100_spi_write_page(dst, src, len_this_lp);

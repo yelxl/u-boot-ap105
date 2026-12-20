@@ -13,6 +13,7 @@ A million repetitions of "a"
 */
 
 #include "sha1.h"
+#include <common.h>
 
 /* #define LITTLE_ENDIAN * This should be #define'd if true. */
 #define SHA1HANDSOFF /* Copies data before messing with it. */

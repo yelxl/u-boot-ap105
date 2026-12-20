@@ -51,7 +51,7 @@ void pkt_dump(char *data,int pkt_size) {
     printf("***********end***************\n");
 }
 #endif
-pkt_push(uint8_t *pkt,int length)
+void pkt_push(uint8_t *pkt, int length)
 {
    uint8_t *buf;
    buf = (uint8_t *)malloc(length);
@@ -634,6 +634,9 @@ static void ag7100_get_ethaddr(struct eth_device *dev)
 {
 #ifdef CFG_BOARD_BB1002
 
+    static const unsigned char bb1002_default_mac[6] = {
+        0x02, 0xbb, 0x10, 0x02, 0x00, 0x01
+    };
     unsigned char *mac = dev->enetaddr;
     char *env_mac;
 
@@ -663,12 +666,16 @@ static void ag7100_get_ethaddr(struct eth_device *dev)
 #endif
 
     /*
-     * Never silently use AP175's hard-coded fallback MAC.
+     * Use a locally administered fallback MAC so that network
+     * recovery (web failsafe / TFTP / DHCP) is always usable even
+     * when no MAC address has been stored in the environment yet.
      */
-    memset(mac, 0, 6);
+    memcpy(mac, bb1002_default_mac, 6);
 
-    printf("BB1002: no valid ethaddr found.\n");
-    printf("Set ethaddr using setenv and saveenv.\n");
+    printf("BB1002: no valid ethaddr found, using fallback MAC "
+           "%02x:%02x:%02x:%02x:%02x:%02x\n",
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    printf("Set ethaddr using setenv and saveenv to override it.\n");
 
     return;
 

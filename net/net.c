@@ -89,10 +89,28 @@
 #if (CONFIG_COMMANDS & CFG_CMD_SNTP)
 #include "sntp.h"
 #endif
+#if defined(CONFIG_CMD_HTTPD)
+#include "httpd.h"
+#include "../httpd/uipopt.h"
+#include "../httpd/uip.h"
+#include "../httpd/uip_arp.h"
+#endif
 
 #if (CONFIG_COMMANDS & CFG_CMD_NET)
 
 DECLARE_GLOBAL_DATA_PTR;
+
+#if defined(CONFIG_CMD_HTTPD)
+extern int bb1002_backup_stream_active;
+extern ulong bb1002_reboot_at;
+unsigned char *webfailsafe_data_pointer = NULL;
+int	webfailsafe_is_running = 0;
+int	webfailsafe_ready_for_upgrade = 0;
+int	webfailsafe_upgrade_type = WEBFAILSAFE_UPGRADE_TYPE_FIRMWARE;
+
+extern void NetReceiveHttpd(volatile uchar *inpkt, int len);
+extern int do_reset(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[]);
+#endif
 
 #define ARP_TIMEOUT		5		/* Seconds before trying ARP again */
 #ifndef	CONFIG_NET_RETRY_COUNT
@@ -1197,6 +1215,13 @@ NetReceive(volatile uchar * inpkt, int len)
 #endif
 	ushort cti = 0, vlanid = VLAN_NONE, myvlanid, mynvlanid;
 
+#if defined(CONFIG_CMD_HTTPD)
+	if (webfailsafe_is_running) {
+		NetReceiveHttpd(inpkt, len);
+		return;
+	}
+#endif
+
 #ifdef ET_DEBUG
 	printf("packet received\n");
 #endif
@@ -1823,3 +1848,325 @@ ushort getenv_VLAN(char *var)
 {
 	return (string_to_VLAN(getenv(var)));
 }
+
+/**********************************************************************************
+ * HTTPD / web failsafe section (ported from u-boot_mod, adapted for U-Boot 1.1.4)
+ */
+
+#if defined(CONFIG_CMD_HTTPD)
+
+void NetSendHttpd(void)
+{
+	volatile uchar *tmpbuf = NetTxPacket;
+	int i;
+
+	for (i = 0; i < 40 + UIP_LLH_LEN; i++) {
+		tmpbuf[i] = uip_buf[i];
+	}
+
+	for (; i < uip_len; i++) {
+		tmpbuf[i] = uip_appdata[i - 40 - UIP_LLH_LEN];
+	}
+
+	eth_send(NetTxPacket, uip_len);
+#if defined(CONFIG_CMD_HTTPD)
+	/*
+	 * uIP has only one unacknowledged segment in flight. Many TCP
+	 * clients delay ACKing a single segment (typically ~40-50 ms),
+	 * limiting a 16 MB full-flash backup download to roughly 30 KB/s.
+	 * During the backup stream send each data segment twice; the
+	 * duplicate segment triggers an immediate duplicate ACK so the
+	 * next chunk can be transmitted without waiting for the delayed
+	 * ACK timer.
+	 */
+	if (bb1002_backup_stream_active &&
+	    uip_len > (UIP_TCPIP_HLEN + UIP_LLH_LEN))
+		eth_send(NetTxPacket, uip_len);
+#endif
+}
+
+void NetReceiveHttpd(volatile uchar *inpkt, int len)
+{
+	struct uip_eth_hdr *eth_hdr = (struct uip_eth_hdr *)uip_buf;
+
+	if (len > UIP_BUFSIZE) {
+		return;
+	}
+
+	memcpy(uip_buf, (const void *)inpkt, len);
+	uip_len = len;
+
+	if (eth_hdr->type == htons(UIP_ETHTYPE_IP)) {
+		uip_arp_ipin();
+		uip_input();
+
+		if (uip_len > 0) {
+			uip_arp_out();
+			NetSendHttpd();
+		}
+	} else if (eth_hdr->type == htons(UIP_ETHTYPE_ARP)) {
+		uip_arp_arpin();
+
+		if (uip_len > 0) {
+			NetSendHttpd();
+		}
+	}
+}
+
+static int bb1002_mac_is_valid_net(const uchar *mac)
+{
+	int i;
+	int all_zero = 1;
+	int all_ff = 1;
+
+	for (i = 0; i < 6; i++) {
+		if (mac[i] != 0)
+			all_zero = 0;
+		if (mac[i] != 0xff)
+			all_ff = 0;
+	}
+
+	if (mac[0] & 0x01)
+		return 0;
+	if (all_zero || all_ff)
+		return 0;
+
+	return 1;
+}
+
+int NetLoopHttpd(void)
+{
+	bd_t *bd = gd->bd;
+	unsigned short int ip[2];
+	unsigned char ethinit_attempt = 0;
+	struct uip_eth_addr eaddr;
+	IPaddr_t net_ip;
+	IPaddr_t net_mask;
+	int led_off = 0;
+	int cnt_up = 1;
+	int cnt = 0;
+	ulong last_http_timer;
+	uchar default_mac[6] = { 0x02, 0xbb, 0x10, 0x02, 0x00, 0x01 };
+
+#if defined(CONFIG_NET_MULTI)
+	NetRestarted = 0;
+	NetDevExists = 0;
+#endif
+
+	/* XXX problem with bss workaround */
+	NetArpWaitPacketMAC = NULL;
+	NetArpWaitTxPacket = NULL;
+	NetArpWaitPacketIP = 0;
+	NetArpWaitReplyIP = 0;
+	NetTxPacket = NULL;
+
+	if (!NetTxPacket) {
+		int i;
+
+		NetTxPacket = &PktBuf[0] + (PKTALIGN - 1);
+		NetTxPacket -= (ulong)NetTxPacket % PKTALIGN;
+
+		for (i = 0; i < PKTBUFSRX; i++) {
+			NetRxPackets[i] = NetTxPacket + (i + 1) * PKTSIZE_ALIGN;
+		}
+	}
+
+	if (!NetArpWaitTxPacket) {
+		NetArpWaitTxPacket = &NetArpWaitPacketBuf[0] + (PKTALIGN - 1);
+		NetArpWaitTxPacket -= (ulong)NetArpWaitTxPacket % PKTALIGN;
+		NetArpWaitTxPacketSize = 0;
+	}
+
+restart:
+	eth_halt();
+
+#if defined(CONFIG_NET_MULTI)
+	/* BB1002 has only eth0; make sure the correct device is selected. */
+	setenv("ethact", "eth0");
+	eth_set_current();
+#endif
+
+	ethinit_attempt = 0;
+	while (ethinit_attempt < 10) {
+		if (eth_init(bd)) {
+			ethinit_attempt = 0;
+			break;
+		} else {
+			ethinit_attempt++;
+			eth_halt();
+			milisecdelay(1000);
+		}
+	}
+
+	if (ethinit_attempt > 0) {
+		eth_halt();
+		printf_err("couldn't initialize eth (cable disconnected?)!\n\n");
+		return -1;
+	}
+
+	/* Get MAC address. */
+#if defined(CONFIG_NET_MULTI)
+	if (eth_get_dev())
+		memcpy(NetOurEther, eth_get_dev()->enetaddr, 6);
+	else
+		memset(NetOurEther, 0, 6);
+#else
+	memcpy(NetOurEther, bd->bi_enetaddr, 6);
+#endif
+
+	if (!bb1002_mac_is_valid_net(NetOurEther)) {
+		memcpy(NetOurEther, default_mac, 6);
+		printf("Using fallback MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
+		       NetOurEther[0], NetOurEther[1], NetOurEther[2],
+		       NetOurEther[3], NetOurEther[4], NetOurEther[5]);
+	}
+
+	eaddr.addr[0] = NetOurEther[0];
+	eaddr.addr[1] = NetOurEther[1];
+	eaddr.addr[2] = NetOurEther[2];
+	eaddr.addr[3] = NetOurEther[3];
+	eaddr.addr[4] = NetOurEther[4];
+	eaddr.addr[5] = NetOurEther[5];
+
+	/* Set MAC address. */
+	uip_setethaddr(eaddr);
+
+	/* Set IP and other addresses. */
+	net_ip = getenv_IPaddr("ipaddr");
+	if (net_ip == 0)
+		net_ip = string_to_ip("192.168.1.1");
+	NetCopyIP(&NetOurIP, &net_ip);
+	bd->bi_ip_addr = net_ip;
+
+	NetOurGatewayIP = getenv_IPaddr("gatewayip");
+	NetOurSubnetMask = getenv_IPaddr("netmask");
+	if (NetOurSubnetMask == 0)
+		NetOurSubnetMask = htonl(0xffffff00);
+	NetOurVLAN = getenv_VLAN("vlan");
+	NetOurNativeVLAN = getenv_VLAN("nvlan");
+
+	/* Start server. */
+	printf("HTTP server is starting at IP: %ld.%ld.%ld.%ld\n",
+	       (net_ip & 0xff000000) >> 24,
+	       (net_ip & 0x00ff0000) >> 16,
+	       (net_ip & 0x0000ff00) >> 8,
+	       (net_ip & 0x000000ff));
+
+	HttpdStart();
+
+	/* Set local host IP address. */
+	ip[0] = ((net_ip & 0xFFFF0000) >> 16);
+	ip[1] = (net_ip & 0x0000FFFF);
+	uip_sethostaddr(ip);
+
+	/* Set netmask (default 255.255.255.0). */
+	net_mask = NetOurSubnetMask;
+	ip[0] = ((net_mask & 0xFFFF0000) >> 16);
+	ip[1] = (net_mask & 0x0000FFFF);
+	uip_setnetmask(ip);
+
+	do_http_progress(WEBFAILSAFE_PROGRESS_START);
+
+	webfailsafe_is_running = 1;
+	webfailsafe_ready_for_upgrade = 0;
+	webfailsafe_upgrade_type = WEBFAILSAFE_UPGRADE_TYPE_FIRMWARE;
+	last_http_timer = get_timer(0);
+
+	/* Infinite loop. */
+	for (;;) {
+		if (cnt == led_off)
+			all_led_off();
+		else if (cnt == 0)
+			all_led_on();
+
+		cnt++;
+
+		if (cnt == 1024) {
+			cnt = 0;
+
+			if (cnt_up) {
+				led_off++;
+
+				if (led_off == 1024)
+					cnt_up = 0;
+			} else {
+				led_off--;
+
+				if (led_off == 0)
+					cnt_up = 1;
+			}
+		}
+
+		/*
+		 * Check the ethernet for a new packet.  ag7100_recv()
+		 * calls NetReceive() directly, which handles uIP input.
+		 * Run the uIP periodic timer at 10 Hz, not on every
+		 * arbitrary spin-loop iteration: calling it at millions
+		 * of Hz makes TCP retransmit/time out immediately.
+		 */
+		eth_rx();
+		if ((get_timer(0) - last_http_timer) >= (CFG_HZ / 10)) {
+			last_http_timer = get_timer(0);
+			HttpdHandler();
+		}
+
+		/* Delayed reboot requested from the Breed-style reboot page. */
+		if (bb1002_reboot_at &&
+		    ((long)(get_timer(0) - bb1002_reboot_at) >= 0)) {
+			eth_halt();
+			all_led_off();
+			printf("Rebooting...\n");
+			do_reset(NULL, 0, 0, NULL);
+		}
+
+		/* If CTRL+C was pressed -> return. */
+		if (ctrlc()) {
+			eth_halt();
+
+			webfailsafe_is_running = 0;
+			webfailsafe_ready_for_upgrade = 0;
+			webfailsafe_upgrade_type = WEBFAILSAFE_UPGRADE_TYPE_FIRMWARE;
+
+			all_led_off();
+
+			printf("\nWeb failsafe mode aborted!\n\n");
+			return -1;
+		}
+
+		if (!webfailsafe_ready_for_upgrade)
+			continue;
+
+		/* Stop eth interface. */
+		eth_halt();
+
+		do_http_progress(WEBFAILSAFE_PROGRESS_UPLOAD_READY);
+
+		/* Try to make upgrade. */
+		if (do_http_upgrade(NetBootFileXferSize, webfailsafe_upgrade_type) >= 0) {
+			milisecdelay(500);
+			do_http_progress(WEBFAILSAFE_PROGRESS_UPGRADE_READY);
+			milisecdelay(500);
+
+			/* Reset the board. */
+			do_reset(NULL, 0, 0, NULL);
+		}
+		break;
+	}
+
+	/* Reset global variables to default state. */
+	webfailsafe_is_running = 0;
+	webfailsafe_ready_for_upgrade = 0;
+	webfailsafe_upgrade_type = WEBFAILSAFE_UPGRADE_TYPE_FIRMWARE;
+
+	NetBootFileXferSize = 0;
+
+	do_http_progress(WEBFAILSAFE_PROGRESS_UPGRADE_FAILED);
+
+	all_led_off();
+
+	/* Go to restart. */
+	goto restart;
+
+	return -1;
+}
+#endif /* CONFIG_CMD_HTTPD */

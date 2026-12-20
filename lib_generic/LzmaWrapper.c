@@ -82,6 +82,10 @@ int lzma_inflate(unsigned char *source, int s_len, unsigned char *dest, int *d_l
     return LZMA_RESULT_DATA_ERROR;
   }
 
+  /* Reset stream position for every new image. */
+  rpos = 0;
+  dpos = 0;
+
   {
     long length=s_len;
     if ((long)(SizeT)length != length)
@@ -146,7 +150,7 @@ int lzma_inflate(unsigned char *source, int s_len, unsigned char *dest, int *d_l
     outStream = 0;
   else
   {
-    if (outSizeFull > d_len)
+    if (outSizeFull > (SizeT)*d_len)
       outStream = 0;
     else
       outStream = dest;

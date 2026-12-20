@@ -147,6 +147,7 @@ LIBS += drivers/sk98lin/libsk98lin.a
 endif
 
 LIBS += net/libnet.a
+LIBS += httpd/libhttpd.a
 LIBS += rtc/librtc.a
 LIBS += post/libpost.a post/cpu/libcpu.a
 LIBS += $(BOARDLIBS)

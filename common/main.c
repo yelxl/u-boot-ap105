@@ -26,6 +26,9 @@
 #include <common.h>
 #include <watchdog.h>
 #include <command.h>
+#if defined(CONFIG_CMD_HTTPD)
+#include <net.h>
+#endif
 #ifdef CONFIG_MODEM_SUPPORT
 #include <malloc.h>		/* for free() prototype */
 #endif
@@ -45,6 +48,10 @@ extern int do_reset (cmd_tbl_t *cmdtp, int flag, int argc, char *argv[]);		/* fo
 #endif
 
 extern int do_bootd (cmd_tbl_t *cmdtp, int flag, int argc, char *argv[]);
+
+#if defined(CONFIG_CMD_HTTPD)
+static int recovery_button_pressed = 0;
+#endif
 
 
 #define MAX_DELAY_STOP_STR 32
@@ -246,12 +253,28 @@ static __inline__ int abortboot(int bootdelay)
 	}
 #endif
 
+#if defined(CONFIG_CMD_HTTPD)
+	if (bootdelay >= 0 && reset_button_status()) {
+		recovery_button_pressed = 1;
+		abort = 1;
+		bootdelay = 0;
+	}
+#endif
+
 	while ((bootdelay > 0) && (!abort)) {
 		int i;
 
 		--bootdelay;
 		/* delay 100 * 10ms */
 		for (i=0; !abort && i<100; ++i) {
+#if defined(CONFIG_CMD_HTTPD)
+			if (reset_button_status()) {
+				recovery_button_pressed = 1;
+				abort = 1;
+				bootdelay = 0;
+				break;
+			}
+#endif
 			if (tstc()) {	/* we got a key press	*/
 				abort  = 1;	/* don't auto boot	*/
 				bootdelay = 0;	/* no more delay	*/
@@ -290,10 +313,11 @@ static __inline__ int abortboot(int bootdelay)
 
 void main_loop (void)
 {
+	int rc = 0;
+	int boot_tried = 0;
 #ifndef CFG_HUSH_PARSER
 	static char lastcommand[CFG_CBSIZE] = { 0, };
 	int len;
-	int rc = 1;
 	int flag;
 #endif
 
@@ -370,6 +394,13 @@ void main_loop (void)
 	u_boot_hush_start ();
 #endif
 
+#if defined(CONFIG_CMD_HTTPD)
+	if (reset_button_status()) {
+		printf("\nReset button pressed, starting web recovery...\n");
+		NetLoopHttpd();
+	}
+#endif
+
 #ifdef CONFIG_AUTO_COMPLETE
 	install_auto_complete();
 #endif
@@ -413,7 +444,9 @@ void main_loop (void)
 #endif /* CONFIG_BOOTCOUNT_LIMIT */
 		s = getenv ("bootcmd");
        if (!s) {
-#ifdef CONFIG_ROOTFS_FLASH
+#ifdef CONFIG_BOOTCOMMAND
+           setenv ("bootcmd", CONFIG_BOOTCOMMAND);
+#elif defined(CONFIG_ROOTFS_FLASH)
            /* XXX if rootfs is in flash, expect uImage to be in flash */
 #ifdef CONFIG_AR7100
            setenv ("bootcmd", "bootm 0xbf200000");
@@ -429,15 +462,16 @@ void main_loop (void)
 //	debug ("### main_loop: bootcmd=\"%s\"\n", s ? s : "<UNDEFINED>");
 
 	if (bootdelay >= 0 && s && !abortboot (bootdelay)) {
+		boot_tried = 1;
 # ifdef CONFIG_AUTOBOOT_KEYED
 		int prev = disable_ctrlc(1);	/* disable Control C checking */
 # endif
 
 # ifndef CFG_HUSH_PARSER
-		run_command (s, 0);
+		rc = run_command (s, 0);
 # else
-		parse_string_outer(s, FLAG_PARSE_SEMICOLON |
-				    FLAG_EXIT_FROM_LOOP);
+		rc = parse_string_outer(s, FLAG_PARSE_SEMICOLON |
+					FLAG_EXIT_FROM_LOOP);
 # endif
 
 # ifdef CONFIG_AUTOBOOT_KEYED
@@ -459,6 +493,29 @@ void main_loop (void)
 	}
 #endif /* CONFIG_MENUKEY */
 #endif	/* CONFIG_BOOTDELAY */
+
+#if defined(CONFIG_CMD_HTTPD)
+	if (recovery_button_pressed) {
+		recovery_button_pressed = 0;
+		printf("\nReset button pressed, starting web recovery...\n");
+		NetLoopHttpd();
+		boot_tried = 0;
+	}
+
+	if (boot_tried) {
+#ifndef CFG_HUSH_PARSER
+		if (rc < 0)
+#else
+		if (rc != 0)
+#endif
+		{
+			puts("\n");
+			printf_err("failed to execute 'bootcmd'!\n");
+			puts("   Starting web server for firmware recovery (default 192.168.1.1) ...\n\n");
+			NetLoopHttpd();
+		}
+	}
+#endif /* CONFIG_CMD_HTTPD */
 
 #ifdef CONFIG_AMIGAONEG3SE
 	{

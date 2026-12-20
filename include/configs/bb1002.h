@@ -30,11 +30,13 @@
  *
  * 16MB = 256 sectors * 64KB
  *
- * Layout:
- * 0x000000 - 0x03ffff : U-Boot       256KB
- * 0x040000 - 0xfdffff : Firmware   16000KB
- * 0xfe0000 - 0xfeffff : HWINFO        64KB
- * 0xff0000 - 0xffffff : U-Boot ENV    64KB
+ * Recommended PB42/OpenWrt-compatible layout (matches RedBoot FIS
+ * partition table parsed by the PB42 kernel):
+ * 0x000000 - 0x03ffff : u-boot       256KB
+ * 0x040000 - 0x14ffff : kernel      1088KB (vmlinux, raw LZMA)
+ * 0x150000 - 0xfdffff : rootfs     14912KB (SquashFS + JFFS2 overlay)
+ * 0xfe0000 - 0xfeffff : FIS/hwinfo    64KB (RedBoot FIS, preserve)
+ * 0xff0000 - 0xffffff : u-boot-env    64KB
  *-----------------------------------------------------------------------*/
 
 #define CFG_MAX_FLASH_BANKS     1
@@ -47,6 +49,19 @@
 #define CFG_FLASH_ADDR1         0x2AAA
 
 #define CFG_FLASH_BASE          0xbf000000
+
+#define BB1002_UBOOT_OFFSET     0x000000
+#define BB1002_UBOOT_SIZE       0x040000
+#define BB1002_KERNEL_OFFSET    0x040000
+#define BB1002_KERNEL_SIZE      0x110000
+#define BB1002_ROOTFS_OFFSET    0x150000
+#define BB1002_ROOTFS_SIZE      0xE90000
+#define BB1002_FIS_OFFSET       0xFE0000
+#define BB1002_FIS_SIZE         0x010000
+#define BB1002_ENV_OFFSET       0xFF0000
+#define BB1002_ENV_SIZE         0x010000
+#define BB1002_KERNEL_ADDR      (CFG_FLASH_BASE + BB1002_KERNEL_OFFSET)
+#define BB1002_ROOTFS_ADDR      (CFG_FLASH_BASE + BB1002_ROOTFS_OFFSET)
 
 
 /*-----------------------------------------------------------------------
@@ -98,6 +113,13 @@
 #define CFG_ENV_ADDR          0xbfff0000
 #define CFG_ENV_SIZE          0x10000
 
+/*
+ * Allow ethaddr to be changed with setenv and persisted with saveenv.
+ * Without this, ethaddr can only be written once (and the built-in
+ * default ethaddr would make it impossible to set a real board MAC).
+ */
+#define CONFIG_ENV_OVERWRITE
+
 
 /*-----------------------------------------------------------------------
  * Boot command
@@ -106,13 +128,17 @@
  * 正常启动只从 Firmware 分区启动。
  *-----------------------------------------------------------------------*/
 
-#define CONFIG_BOOTCOMMAND    "bootm 0xbf040000"
+#define CONFIG_BOOTCOMMAND    "bootopenwrt"
 
+/*
+ * Default MAC address used when no valid ethaddr is stored in the
+ * environment / board data.  02:bb:10:02:00:01 is a locally
+ * administered unicast address, so it cannot clash with vendor ranges.
+ */
 #define CONFIG_EXTRA_ENV_SETTINGS \
     "autoload=n\0" \
-    "ipaddr=192.168.1.2\0" \
-    "serverip=192.168.1.101\0" \
-    "bootfile=firmware.bin\0"
+    "ethaddr=02:bb:10:02:00:01\0" \
+    "bootcmd=bootopenwrt\0"
 
 
 /*-----------------------------------------------------------------------
@@ -172,6 +198,8 @@
  *-----------------------------------------------------------------------*/
 
 #define CONFIG_NET_MULTI
+#define CONFIG_PCI              1
+#define CONFIG_MISC_INIT_R      1
 
 #define CONFIG_COMMANDS ( \
     CONFIG_CMD_DFL       | \
@@ -181,13 +209,65 @@
     CFG_CMD_ENV          | \
     CFG_CMD_FLASH        | \
     CFG_CMD_RUN          | \
+    CFG_CMD_PCI          | \
     CFG_CMD_DHCP         \
 )
 
-/* Default IP configuration */
+/* Default IP configuration
+ *
+ * Use the same recovery address as Breed (192.168.1.1) so the web
+ * recovery page is easy to reach after a failed boot.
+ */
 
-#define CONFIG_IPADDR      192.168.1.2
-#define CONFIG_SERVERIP    192.168.1.101
+#define CONFIG_IPADDR      192.168.1.1
+#define CONFIG_SERVERIP    192.168.1.2
+#define CONFIG_GATEWAYIP   192.168.1.1
+#define CONFIG_NETMASK     255.255.255.0
+#define CONFIG_BOOTFILE    firmware.bin
+
+
+/*-----------------------------------------------------------------------
+ * Web failsafe (HTTPD) / Breed-like recovery support
+ *-----------------------------------------------------------------------*/
+
+#define CONFIG_CMD_HTTPD                        1
+
+#define CONFIG_LOADADDR                         CFG_LOAD_ADDR
+#define CONFIG_MAX_UBOOT_SIZE                   CFG_MONITOR_LEN
+
+/*
+ * The firmware image is written at the beginning of the firmware
+ * partition.  PB4X/PB42 images are a raw LZMA kernel padded to 64 KB,
+ * followed by the SquashFS rootfs.
+ */
+#define WEBFAILSAFE_UPLOAD_KERNEL_ADDRESS       (CFG_FLASH_BASE + 0x40000)
+
+/*
+ * Reserve the first 384 KB of the 16 MB flash for U-Boot, HWINFO and
+ * environment; the rest (16000 KB) is the firmware area.
+ */
+#define WEBFAILSAFE_UPLOAD_LIMITED_AREA_IN_BYTES (384 * 1024)
+
+#define WEBFAILSAFE_PROGRESS_START              0
+#define WEBFAILSAFE_PROGRESS_TIMEOUT            1
+#define WEBFAILSAFE_PROGRESS_UPLOAD_READY       2
+#define WEBFAILSAFE_PROGRESS_UPGRADE_READY      3
+#define WEBFAILSAFE_PROGRESS_UPGRADE_FAILED     4
+
+#define WEBFAILSAFE_UPGRADE_TYPE_FIRMWARE       0
+#define WEBFAILSAFE_UPGRADE_TYPE_UBOOT          1
+#define WEBFAILSAFE_UPGRADE_TYPE_ART            2
+
+/*
+ * There is no ART partition on BB1002; the last flash area is the
+ * RedBoot HWINFO/FIS block and must not be overwritten from the
+ * generic ART upload path.
+ */
+#define WEBFAILSAFE_DISABLE_ART_UPGRADE
+#define WEBFAILSAFE_UPLOAD_ART_SIZE_IN_BYTES    (64 * 1024)
+
+/* Address where raw LZMA kernel images are decompressed and entered. */
+#define CONFIG_BB1002_KERNEL_LOADADDR           0x80060000
 
 
 /*-----------------------------------------------------------------------

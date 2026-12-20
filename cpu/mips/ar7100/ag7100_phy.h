@@ -119,6 +119,7 @@ if(!unit) \
 #ifdef CFG_VSC8601_PHY
 
 #include <miiphy.h>
+#include "../../../board/ar7100/common/vsc8601_phy.h"
 
 #define ag7100_phy_setup(unit) do { \
     if (!(unit)) \

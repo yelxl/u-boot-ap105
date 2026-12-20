@@ -303,10 +303,11 @@ U_BOOT_CMD(
 );
 
 
-void do_delay(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
+int do_delay(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
 {
 	printf("Current CFG setting %d\n", CFG_HZ);
 	udelay(5000000);
+	return 0;
 }
 
 U_BOOT_CMD(
