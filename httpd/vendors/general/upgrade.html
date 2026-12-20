@@ -32,7 +32,7 @@
 			</tr>
 			<tr class="g">
 				<td class="th"><label>闪存布局</label></td>
-				<td><select name="flash_layout" id="flash_layout"><option value="AUTO">自动识别</option><option value="PB42">OpenWrt PB42/PB44 combined</option></select></td>
+				<td><select id="flash_layout"><option value="AUTO">自动识别</option><option value="PB42">OpenWrt PB42/PB44 combined</option></select></td>
 			</tr>
 			<tr class="ed">
 				<td class="th">说明</td>
@@ -42,13 +42,12 @@
 	</div>
 	<div id="fw_options">
 		<div id="fw_autoreboot">
-			<input type="checkbox" name="autoreboot" id="autoreboot" value="1" checked="checked" />
+			<input type="checkbox" id="autoreboot" checked="checked" />
 			<label for="autoreboot">自动重启</label>
 		</div>
 	</div>
 	<div class="operate">
 		<button type="submit">上传</button>
-		<input type="hidden" name="submit" value="Upload" />
 	</div>
 </form>
 <script type="text/javascript">
