@@ -789,6 +789,102 @@ static int do_pciscan(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
     return 0;
 }
 
+#if defined(CONFIG_CMD_HTTPD)
+extern int httpd_validate_firmware(const ulong size, const int upgrade_type);
+extern int do_http_upgrade(const ulong size, const int upgrade_type);
+extern void bb1002_md5(const unsigned char *data, unsigned long len,
+                       unsigned char digest[16]);
+extern int do_reset(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[]);
+
+static int bb1002_parse_flash_mode(const char *s)
+{
+    if (!s || !strcmp(s, "auto") || !strcmp(s, "firmware"))
+        return WEBFAILSAFE_UPGRADE_TYPE_FIRMWARE;
+    if (!strcmp(s, "uboot") || !strcmp(s, "boot"))
+        return WEBFAILSAFE_UPGRADE_TYPE_UBOOT;
+    if (!strcmp(s, "rawfw"))
+        return WEBFAILSAFE_UPGRADE_TYPE_RAWFW;
+    if (!strcmp(s, "fullflash"))
+        return WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH;
+    if (!strcmp(s, "fullflash_boot"))
+        return WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_BOOT;
+    if (!strcmp(s, "fullflash_fis"))
+        return WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_FIS;
+    if (!strcmp(s, "fullflash_all"))
+        return WEBFAILSAFE_UPGRADE_TYPE_FULLFLASH_ALL;
+    return -1;
+}
+
+static int do_sflash(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
+{
+    int type = WEBFAILSAFE_UPGRADE_TYPE_FIRMWARE;
+    int do_reboot = 1;
+    char *fs;
+    ulong size;
+    unsigned char digest[16];
+    char md5hex[33];
+    static const char hexc[] = "0123456789abcdef";
+    int i;
+
+    if (argc > 1) {
+        type = bb1002_parse_flash_mode(argv[1]);
+        if (type < 0) {
+            printf_err("unknown sflash mode: %s\n", argv[1]);
+            return 1;
+        }
+    }
+    if (argc > 2 &&
+        (!strcmp(argv[2], "noreboot") || !strcmp(argv[2], "0")))
+        do_reboot = 0;
+
+    printf("BB1002 serial flash: mode=%s, RAM=0x%X\n",
+           argc > 1 ? argv[1] : "firmware", CONFIG_LOADADDR);
+    printf("Start YMODEM transfer now (e.g. Tera Term / sx / custom sender)...\n");
+    setenv("filesize", "0");
+    if (run_command("loady 0x81000000", 0) < 0) {
+        printf_err("loady command failed!\n");
+        return 1;
+    }
+    fs = getenv("filesize");
+    if (!fs) {
+        printf_err("filesize was not set by loady!\n");
+        return 1;
+    }
+    size = simple_strtoul(fs, NULL, 16);
+    if (size == 0) {
+        printf_err("YMODEM transfer aborted or empty image!\n");
+        return 1;
+    }
+    printf("Downloaded %lu (0x%lX) bytes to 0x%X\n",
+           size, size, CONFIG_LOADADDR);
+
+    bb1002_md5((const unsigned char *)CONFIG_LOADADDR, size, digest);
+    for (i = 0; i < 16; i++) {
+        md5hex[i * 2] = hexc[digest[i] >> 4];
+        md5hex[i * 2 + 1] = hexc[digest[i] & 0x0f];
+    }
+    md5hex[32] = 0;
+    printf("MD5: %s\n", md5hex);
+
+    if (!httpd_validate_firmware(size, type)) {
+        printf_err("firmware validation failed, Flash NOT modified!\n");
+        return 1;
+    }
+    printf("Validation OK, writing Flash...\n");
+    if (do_http_upgrade(size, type) < 0) {
+        printf_err("Flash write command failed!\n");
+        return 1;
+    }
+    printf("Serial firmware flash completed.\n");
+    if (do_reboot) {
+        printf("Rebooting in 500ms...\n");
+        milisecdelay(500);
+        do_reset(NULL, 0, 0, NULL);
+    }
+    return 0;
+}
+#endif /* CONFIG_CMD_HTTPD */
+
 static int do_webhttpd(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
 {
     printf("Starting HTTP web recovery on current network settings...\n");
@@ -832,6 +928,16 @@ U_BOOT_CMD(
     "\n    Print PCI ID, subsystem ID, BAR and ROM BAR of each device\n"
 );
 
+#if defined(CONFIG_CMD_HTTPD)
+U_BOOT_CMD(
+    sflash, 3, 0, do_sflash,
+    "sflash  - download and flash firmware over serial (YMODEM)\n",
+    "[mode] [noreboot]\n"
+    "    mode: auto|firmware, uboot, rawfw, fullflash[_boot|_fis|_all]\n"
+    "    Loads image to 0x81000000 via YMODEM, validates, writes Flash\n"
+);
+
+#endif
 U_BOOT_CMD(
     webhttpd, 1, 1, do_webhttpd,
     "webhttpd - start web failsafe HTTP server\n",
