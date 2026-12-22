@@ -214,7 +214,7 @@ static int do_bootm_raw_lzma(cmd_tbl_t *cmdtp, int flag,
 		extern void bb1002_set_boot_error(const char *msg);
 		printf("rootfs at 0x%08lx is missing or invalid!\n",
 		       (ulong)BB1002_ROOTFS_ADDR);
-		printf("Starting web recovery is recommended (http://192.168.1.1/).\n");
+		printf("Starting web recovery is recommended (http://192.168.10.1/).\n");
 		bb1002_set_boot_error("raw LZMA kernel found but rootfs missing/invalid");
 		return 1;
 	}
@@ -302,7 +302,7 @@ int do_bootm (cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
 		extern void bb1002_set_boot_error(const char *msg);
 		printf("rootfs at 0x%08lx is missing or invalid!\n",
 		       (ulong)BB1002_ROOTFS_ADDR);
-		printf("Starting web recovery is recommended (http://192.168.1.1/).\n");
+		printf("Starting web recovery is recommended (http://192.168.10.1/).\n");
 		bb1002_set_boot_error("uImage kernel found but rootfs missing/invalid");
 		return 1;
 	}

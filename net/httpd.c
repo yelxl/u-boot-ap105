@@ -28,12 +28,11 @@ static int arptimer = 0;
  *            length + 32 ASCII hex MD5 of payload
  *   0x10000: payload (kernel padded to 64 KB, then rootfs)
  *
- * The kernel is written at 0xbf040000 and the rootfs at the RedBoot
- * FIS rootfs offset 0xbf150000, matching what OpenWrt's own
- * platform_do_upgrade_combined() does on this layout.
+ * The kernel is written at 0xbf040000 (4MB partition) and the rootfs
+ * at 0xbf440000 (11904KB partition).
  */
 #define BB1002_FIRMWARE_BASE        (CFG_FLASH_BASE + 0x40000)
-#define BB1002_ROOTFS_BASE          (CFG_FLASH_BASE + 0x150000)
+#define BB1002_ROOTFS_BASE          (CFG_FLASH_BASE + 0x440000)
 #define BB1002_FIRMWARE_END         (CFG_FLASH_BASE + 0xfe0000)
 #define BB1002_COMBINED_HDR_SIZE    0x10000
 
@@ -105,8 +104,32 @@ static unsigned long read_be32(const unsigned char *p)
 
 static int is_rootfs_magic(const unsigned char *p)
 {
-	return (p[0] == 'h' && p[1] == 's' && p[2] == 'q' && p[3] == 's') ||
-	       (p[0] == 0x85 && p[1] == 0x19);
+	/* Only SquashFS "hsqs"; bare JFFS2 0x1985 bytes occur randomly
+	 * inside compressed LZMA kernel data and cause false positives. */
+	return (p[0] == 'h' && p[1] == 's' && p[2] == 'q' && p[3] == 's');
+}
+
+/* Return the SquashFS filesystem length from its superblock (bytes_used).
+ * Do not write the trailing 0xdeadc0de JFFS2 EOF marker or fwtool metadata
+ * into the rootfs_data area: the squashfs payload ends at bytes_used, while
+ * the flash erase range is rounded up to the next 64 KB sector. */
+static unsigned long squashfs_image_len(const unsigned char *p,
+					unsigned long max_len)
+{
+	uint32_t len;
+	int i;
+
+	if (!is_rootfs_magic(p) || max_len < 48)
+		return 0;
+	for (i = 4; i < 8; i++) {
+		if (p[40 + i])
+			return 0;
+	}
+	len = (uint32_t)p[40] | ((uint32_t)p[41] << 8) |
+	      ((uint32_t)p[42] << 16) | ((uint32_t)p[43] << 24);
+	if (len < 4096 || len > max_len)
+		return 0;
+	return (unsigned long)len;
 }
 
 static int image_contains(const unsigned char *p, unsigned long size,
@@ -138,15 +161,16 @@ static int parse_uimage_rootfs(const unsigned char *p, unsigned long size,
 	end = 64 + ih_size;
 	if (ih_size == 0 || end > size)
 		return 0;
-	scan = end;
+	scan = (end + 0xffff) & ~0xffffUL;
 	limit = BB1002_ROOTFS_BASE - BB1002_FIRMWARE_BASE;
 	if (limit > size - 4)
 		limit = size - 4;
-	for (; scan <= limit; scan++) {
+	for (; scan <= limit; scan += 0x10000) {
 		if (is_rootfs_magic(p + scan)) {
-			unsigned long rlen = size - scan;
+			unsigned long rlen = squashfs_image_len(p + scan,
+							       size - scan);
 			if (scan <= (BB1002_ROOTFS_BASE - BB1002_FIRMWARE_BASE) &&
-			    rlen > 0 &&
+			    rlen >= 4096 &&
 			    rlen <= (BB1002_FIRMWARE_END - BB1002_ROOTFS_BASE)) {
 				*prefix_len = scan;
 				*root_len = rlen;
@@ -160,7 +184,7 @@ static int parse_uimage_rootfs(const unsigned char *p, unsigned long size,
 /*
  * Raw split image without a CI header: a raw LZMA kernel at the start of
  * the image, padded to a 64 KB boundary up to the PB42 kernel partition
- * size (0x110000), followed by a SquashFS/JFFS2 rootfs.
+ * size (4MB kernel partition), followed by a SquashFS/JFFS2 rootfs.
  */
 static int parse_raw_split_image(const unsigned char *p, unsigned long size,
 				 unsigned long *kern_len,
@@ -171,10 +195,11 @@ static int parse_raw_split_image(const unsigned char *p, unsigned long size,
 	if (!is_valid_raw_lzma(p, size) || size < 0x11000)
 		return 0;
 	max_off = BB1002_ROOTFS_BASE - BB1002_FIRMWARE_BASE;
-	for (off = 0x10000; off <= max_off && off + 4 <= size; off++) {
+	/* Kernels are padded to the flash erase block size (64 KB). */
+	for (off = 0x10000; off <= max_off && off + 4 <= size; off += 0x10000) {
 		if (!is_rootfs_magic(p + off))
 			continue;
-		rlen = size - off;
+		rlen = squashfs_image_len(p + off, size - off);
 		if (rlen >= 4096 &&
 		    rlen <= (BB1002_FIRMWARE_END - BB1002_ROOTFS_BASE)) {
 			*kern_len = off;
@@ -401,20 +426,22 @@ int do_http_upgrade(const ulong size, const int upgrade_type){
 
 	} else if(upgrade_type == WEBFAILSAFE_UPGRADE_TYPE_FIRMWARE){
 		unsigned char *image = (unsigned char *)CONFIG_LOADADDR;
-		unsigned long klen = 0, rlen = 0;
+		unsigned long klen = 0, rlen = 0, k_erase, r_erase;
 
 		printf("\n\n****************************\n*    FIRMWARE UPGRADING    *\n* DO NOT POWER OFF DEVICE! *\n****************************\n\n");
 
 		if (parse_combined_image(image, size, &klen, &rlen)) {
+			k_erase = (klen + 0xFFFFUL) & ~0xFFFFUL;
+			r_erase = (rlen + 0xFFFFUL) & ~0xFFFFUL;
 			printf("Detected OpenWrt PB42 combined sysupgrade image: "
 			       "kernel 0x%lX, rootfs 0x%lX\n", klen, rlen);
 			sprintf(buf,
 				"erase 0x%lX +0x%lX; cp.b 0x%lX 0x%lX 0x%lX; "
 				"erase 0x%lX +0x%lX; cp.b 0x%lX 0x%lX 0x%lX",
-				BB1002_FIRMWARE_BASE, klen,
+				BB1002_FIRMWARE_BASE, k_erase,
 				CONFIG_LOADADDR + BB1002_COMBINED_HDR_SIZE,
 				BB1002_FIRMWARE_BASE, klen,
-				BB1002_ROOTFS_BASE, rlen,
+				BB1002_ROOTFS_BASE, r_erase,
 				CONFIG_LOADADDR + BB1002_COMBINED_HDR_SIZE + klen,
 				BB1002_ROOTFS_BASE, rlen);
 			vsrc1 = CONFIG_LOADADDR + BB1002_COMBINED_HDR_SIZE;
@@ -424,14 +451,16 @@ int do_http_upgrade(const ulong size, const int upgrade_type){
 			vdst2 = BB1002_ROOTFS_BASE;
 			vlen2 = rlen;
 		} else if (parse_raw_split_image(image, size, &klen, &rlen)) {
+			k_erase = (klen + 0xFFFFUL) & ~0xFFFFUL;
+			r_erase = (rlen + 0xFFFFUL) & ~0xFFFFUL;
 			printf("Detected raw split firmware image: kernel 0x%lX, rootfs 0x%lX\n",
 			       klen, rlen);
 			sprintf(buf,
 				"erase 0x%lX +0x%lX; cp.b 0x%lX 0x%lX 0x%lX; "
 				"erase 0x%lX +0x%lX; cp.b 0x%lX 0x%lX 0x%lX",
-				BB1002_FIRMWARE_BASE, klen,
+				BB1002_FIRMWARE_BASE, k_erase,
 				CONFIG_LOADADDR, BB1002_FIRMWARE_BASE, klen,
-				BB1002_ROOTFS_BASE, rlen,
+				BB1002_ROOTFS_BASE, r_erase,
 				CONFIG_LOADADDR + klen, BB1002_ROOTFS_BASE, rlen);
 			vsrc1 = CONFIG_LOADADDR;
 			vdst1 = BB1002_FIRMWARE_BASE;
@@ -440,14 +469,16 @@ int do_http_upgrade(const ulong size, const int upgrade_type){
 			vdst2 = BB1002_ROOTFS_BASE;
 			vlen2 = rlen;
 		} else if (parse_uimage_rootfs(image, size, &klen, &rlen)) {
+			k_erase = (klen + 0xFFFFUL) & ~0xFFFFUL;
+			r_erase = (rlen + 0xFFFFUL) & ~0xFFFFUL;
 			printf("Detected uImage + rootfs image: kernel 0x%lX, rootfs 0x%lX\n",
 			       klen, rlen);
 			sprintf(buf,
 				"erase 0x%lX +0x%lX; cp.b 0x%lX 0x%lX 0x%lX; "
 				"erase 0x%lX +0x%lX; cp.b 0x%lX 0x%lX 0x%lX",
-				BB1002_FIRMWARE_BASE, klen,
+				BB1002_FIRMWARE_BASE, k_erase,
 				CONFIG_LOADADDR, BB1002_FIRMWARE_BASE, klen,
-				BB1002_ROOTFS_BASE, rlen,
+				BB1002_ROOTFS_BASE, r_erase,
 				CONFIG_LOADADDR + klen, BB1002_ROOTFS_BASE, rlen);
 			vsrc1 = CONFIG_LOADADDR;
 			vdst1 = BB1002_FIRMWARE_BASE;

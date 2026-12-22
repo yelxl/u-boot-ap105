@@ -2210,7 +2210,7 @@ restart:
 	/* Set IP and other addresses. */
 	net_ip = getenv_IPaddr("ipaddr");
 	if (net_ip == 0)
-		net_ip = string_to_ip("192.168.1.1");
+		net_ip = string_to_ip("192.168.10.1");
 	NetCopyIP(&NetOurIP, &net_ip);
 	bd->bi_ip_addr = net_ip;
 

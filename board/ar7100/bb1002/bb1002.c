@@ -317,11 +317,10 @@ const char *bb1002_get_boot_error(void)
 
 int bb1002_rootfs_header_valid(const uchar *p)
 {
-    /* SquashFS little-endian magic "hsqs" */
+    /* SquashFS little-endian magic "hsqs"; do not accept a bare
+     * two-byte JFFS2 magic because 0x85 0x19 occurs randomly inside
+     * compressed LZMA kernel data. */
     if (p[0] == 'h' && p[1] == 's' && p[2] == 'q' && p[3] == 's')
-        return 1;
-    /* JFFS2 little-endian magic 0x1985 */
-    if (p[0] == 0x85 && p[1] == 0x19)
         return 1;
     return 0;
 }
@@ -349,7 +348,7 @@ static int do_bootopenwrt(cmd_tbl_t *cmdtp, int flag, int argc, char *argv[])
     if (!bb1002_rootfs_header_valid((const unsigned char *)BB1002_ROOTFS_ADDR)) {
         printf_err("No valid SquashFS/JFFS2 rootfs at 0x%08lX\n",
                    (ulong)BB1002_ROOTFS_ADDR);
-        bb1002_set_boot_error("no valid rootfs at 0xbf150000");
+        bb1002_set_boot_error("no valid rootfs at 0xbf440000");
         return 1;
     }
 
@@ -511,7 +510,7 @@ int bb1002_get_status_text(char *buf, int max)
                  (unsigned long)(flash_info[0].size >> 20));
     n += sprintf(buf + n, "MAC: %s  IP: %s/%s\n",
                  getenv("ethaddr") ? getenv("ethaddr") : "(null)",
-                 getenv("ipaddr") ? getenv("ipaddr") : "192.168.1.1",
+                 getenv("ipaddr") ? getenv("ipaddr") : "192.168.10.1",
                  getenv("netmask") ? getenv("netmask") : "255.255.255.0");
     n += sprintf(buf + n, "Partitions:\n");
     n += sprintf(buf + n, "  u-boot 0x%06x-0x%06x (%uK)\n",
@@ -988,5 +987,5 @@ U_BOOT_CMD(
 U_BOOT_CMD(
     bootopenwrt, 1, 1, do_bootopenwrt,
     "bootopenwrt - validate and boot OpenWrt PB42 kernel/rootfs\n",
-    "\n    Check kernel at 0xbf040000 and rootfs at 0xbf150000, then boot\n"
+    "\n    Check kernel at 0xbf040000 and rootfs at 0xbf440000, then boot\n"
 );

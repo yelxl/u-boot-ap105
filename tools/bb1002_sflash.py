@@ -204,13 +204,13 @@ def main():
             time.sleep(0.15)
             ser.write(b"\x1b")
         out = bytearray()
-        end = time.time() + 60
+        end = time.time() + 900
         while time.time() < end:
             b = ser.read(4096)
             if b:
                 out.extend(b)
                 if (b"ar7100>" in out or b"Rebooting" in out or
-                        b"failed" in out or b"NOT modified" in out):
+                        b"has been modified" in out or b"NOT modified" in out):
                     time.sleep(0.2)
                     out.extend(ser.read(4096))
                     break

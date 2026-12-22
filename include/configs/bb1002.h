@@ -30,11 +30,10 @@
  *
  * 16MB = 256 sectors * 64KB
  *
- * Recommended PB42/OpenWrt-compatible layout (matches RedBoot FIS
- * partition table parsed by the PB42 kernel):
+ * Flash layout for modern OpenWrt (AR7161, 64MB RAM, 16MB SPI NOR):
  * 0x000000 - 0x03ffff : u-boot       256KB
- * 0x040000 - 0x14ffff : kernel      1088KB (vmlinux, raw LZMA)
- * 0x150000 - 0xfdffff : rootfs     14912KB (SquashFS + JFFS2 overlay)
+ * 0x040000 - 0x43ffff : kernel      4096KB (vmlinux + DTB, raw LZMA)
+ * 0x440000 - 0xfdffff : rootfs     11904KB (SquashFS + JFFS2 overlay)
  * 0xfe0000 - 0xfeffff : FIS/hwinfo    64KB (RedBoot FIS, preserve)
  * 0xff0000 - 0xffffff : u-boot-env    64KB
  *-----------------------------------------------------------------------*/
@@ -53,9 +52,9 @@
 #define BB1002_UBOOT_OFFSET     0x000000
 #define BB1002_UBOOT_SIZE       0x040000
 #define BB1002_KERNEL_OFFSET    0x040000
-#define BB1002_KERNEL_SIZE      0x110000
-#define BB1002_ROOTFS_OFFSET    0x150000
-#define BB1002_ROOTFS_SIZE      0xE90000
+#define BB1002_KERNEL_SIZE      0x400000
+#define BB1002_ROOTFS_OFFSET    0x440000
+#define BB1002_ROOTFS_SIZE      0xBA0000
 #define BB1002_FIS_OFFSET       0xFE0000
 #define BB1002_FIS_SIZE         0x010000
 #define BB1002_ENV_OFFSET       0xFF0000
@@ -81,13 +80,12 @@
 #define CONFIG_ROOTFS_FLASH
 
 #define CONFIG_BOOTARGS_FL \
-    "console=ttyS0,115200 " \
-    "mtdparts=ar7100-nor0:256k(uboot),16000k(firmware),64k(hwinfo),64k(u-boot-env)"
+    "console=ttyS0,115200 rootfstype=squashfs,jffs2 noinitrd"
 
 #define CONFIG_BOOTARGS       CONFIG_BOOTARGS_FL
 
 #define MTDPARTS_DEFAULT \
-    "mtdparts=ar7100-nor0:256k(uboot),16000k(firmware),64k(hwinfo),64k(u-boot-env)"
+    "mtdparts=ar7100-nor0:256k(u-boot),4096k(kernel),11904k(rootfs),64k(fis),64k(u-boot-env)"
 
 #define MTDIDS_DEFAULT        "nor0=ar7100-nor0"
 
@@ -218,13 +216,13 @@
 
 /* Default IP configuration
  *
- * Use the same recovery address as Breed (192.168.1.1) so the web
- * recovery page is easy to reach after a failed boot.
+ * Default recovery/LAN address 192.168.10.1 so the web recovery
+ * page is easy to reach after a failed boot.
  */
 
-#define CONFIG_IPADDR      192.168.1.1
-#define CONFIG_SERVERIP    192.168.1.2
-#define CONFIG_GATEWAYIP   192.168.1.1
+#define CONFIG_IPADDR      192.168.10.1
+#define CONFIG_SERVERIP    192.168.10.2
+#define CONFIG_GATEWAYIP   192.168.10.1
 #define CONFIG_NETMASK     255.255.255.0
 #define CONFIG_BOOTFILE    firmware.bin
 

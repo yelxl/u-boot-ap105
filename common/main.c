@@ -518,7 +518,7 @@ void main_loop (void)
 		{
 			puts("\n");
 			printf_err("failed to execute 'bootcmd'!\n");
-			puts("   Starting web server for firmware recovery (default 192.168.1.1) ...\n\n");
+			puts("   Starting web server for firmware recovery (default 192.168.10.1) ...\n\n");
 			NetLoopHttpd();
 		}
 	}

@@ -123,13 +123,16 @@ flash_erase(flash_info_t *info, int s_first, int s_last)
         for (retry = 0; retry < 3; retry++) {
             ar7100_spi_sector_erase(off);
             ar7100_spi_done();
-            /* Verify the sector is really erased (memory-mapped read). */
-            for (waited = 0; waited < 3000; waited++) {
+            /* Some SPI NOR parts need up to several seconds for a sector
+             * erase.  Wait before touching the memory-mapped read window and
+             * then poll at 100 ms intervals (max 10 s). */
+            udelay(800000);
+            for (waited = 0; waited < 100; waited++) {
                 if (ar7100_flash_sector_is_erased(off, sector_size))
                     break;
-                udelay(1000);
+                udelay(100000);
             }
-            if (waited < 3000)
+            if (waited < 100)
                 break;
             printf("Flash erase retry sector %d\n", i);
         }
@@ -173,7 +176,9 @@ write_buff(flash_info_t *info, uchar *source, ulong addr, ulong len)
             volatile unsigned char *p =
                 (volatile unsigned char *)(CFG_FLASH_BASE + dst);
             int i, ok = 0;
-            for (i = 0; i < 20; i++) {
+            /* Full-page programming can take several milliseconds on
+             * some SPI NOR parts; allow up to 20 ms before failing. */
+            for (i = 0; i < 200; i++) {
                 int j;
                 ok = 1;
                 for (j = 0; j < len_this_lp; j++) {
@@ -212,14 +217,14 @@ ar7100_spi_write_enable()
 static void
 ar7100_spi_poll()   
 {
-    int rd;                                                 
+    int rd, timeout = 200000;
 
     do {
         ar7100_reg_wr_nf(AR7100_SPI_WRITE, AR7100_SPI_CS_DIS);     
         ar7100_spi_bit_banger(AR7100_SPI_CMD_RD_STATUS);        
         ar7100_spi_delay_8();
         rd = (ar7100_reg_rd(AR7100_SPI_RD_STATUS) & 1);               
-    }while(rd);
+    }while(rd && --timeout > 0);
 }
 
 static void
@@ -240,6 +245,9 @@ ar7100_spi_write_page(uint32_t addr, uint8_t *data, int len)
 
     ar7100_spi_go();
     display(0x66);
+    /* Give the flash time to finish the 256-byte page program before
+     * issuing memory-mapped reads for verification. */
+    udelay(2000);
     ar7100_spi_poll();
     display(0x6d);
 }
